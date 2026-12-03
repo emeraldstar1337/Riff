@@ -109,41 +109,66 @@ fun RecapShareButton(
                                                         (Color.blue(b) - Color.blue(a)) * f)
                                                     .toInt(),
                                             )
-                                        val bg = mix(seedColor, Color.BLACK, 0.88f)
-                                        val cardBg = mix(seedColor, Color.BLACK, 0.68f)
-                                        val secondaryCardBg = mix(seedColor, Color.BLACK, 0.78f)
-                                        val accent = mix(seedColor, Color.WHITE, 0.58f)
-                                        c.drawColor(bg)
+                                        val hsl = FloatArray(3)
+                                        androidx.core.graphics.ColorUtils.colorToHSL(seedColor, hsl)
+                                        val h = if (hsl[1] < 0.08f) 248f else hsl[0]
+                                        val aSat = if (hsl[1] < 0.08f) 0.24f else hsl[1].coerceIn(0.46f, 0.84f)
+                                        val sSat = if (hsl[1] < 0.08f) 0.14f else (hsl[1] * 0.58f).coerceIn(0.24f, 0.54f)
+                                        val h2 = (h + 46f) % 360f
+                                        fun hslInt(hue: Float, sat: Float, lig: Float) =
+                                            androidx.core.graphics.ColorUtils.HSLToColor(floatArrayOf(hue, sat, lig))
+                                        val bgTop = hslInt(h, sSat, 0.135f)
+                                        val bgBottom = hslInt(h, sSat * 0.9f, 0.075f)
+                                        val cardBg = hslInt(h, sSat, 0.195f)
+                                        val accentPrimary = hslInt(h, aSat, 0.80f)
+                                        val accentSecondary = hslInt(h2, (aSat * 0.9f).coerceIn(0.40f, 0.80f), 0.79f)
+                                        val inkMuted = hslInt(h, 0.20f, 0.78f)
                                         paint.shader =
-                                            RadialGradient(
-                                                540f,
-                                                320f,
-                                                1100f,
-                                                intArrayOf(mix(seedColor, Color.BLACK, 0.52f), bg),
-                                                null,
+                                            LinearGradient(
+                                                0f,
+                                                0f,
+                                                0f,
+                                                1920f,
+                                                bgTop,
+                                                bgBottom,
                                                 Shader.TileMode.CLAMP,
                                             )
                                         c.drawRect(0f, 0f, 1080f, 1920f, paint)
                                         paint.shader = null
 
-                                        // Clean M3 Expressive Bento Hero Container
+                                        // Riff Soundprint Ticket Card container
                                         paint.color = cardBg
                                         c.drawRoundRect(
-                                            RectF(64f, 180f, 1016f, 1280f),
-                                            80f,
-                                            80f,
+                                            RectF(64f, 156f, 1016f, 1744f),
+                                            72f,
+                                            72f,
                                             paint,
                                         )
+                                        // Perforated ticket side notches & dashed tear line
+                                        paint.color = bgBottom
+                                        c.drawCircle(64f, 1340f, 34f, paint)
+                                        c.drawCircle(1016f, 1340f, 34f, paint)
+                                        paint.color = Color.argb(65, 255, 255, 255)
+                                        var dx = 128f
+                                        while (dx < 944f) {
+                                            c.drawRoundRect(
+                                                RectF(dx, 1337f, (dx + 22f).coerceAtMost(950f), 1343f),
+                                                3f,
+                                                3f,
+                                                paint,
+                                            )
+                                            dx += 42f
+                                        }
 
                                         var contentTop = 280f
                                         if (image != null) {
-                                            val artSize = 440f
+                                            val artSize = 460f
                                             val artRect =
                                                 RectF(
                                                     (1080f - artSize) / 2f,
-                                                    250f,
+                                                    236f,
                                                     (1080f + artSize) / 2f,
-                                                    250f + artSize,
+                                                    236f + artSize,
                                                 )
                                             val clipKey = slide.shape.name.lowercase()
                                             val artPath = buildCoverAndroidPath(artRect, clipKey, 64f)
@@ -159,7 +184,7 @@ fun RecapShareButton(
                                                 paint,
                                             )
                                             c.restore()
-                                            contentTop = 760f
+                                            contentTop = 796f
                                         } else {
                                             contentTop = 380f
                                         }
@@ -206,82 +231,95 @@ fun RecapShareButton(
 
                                         text(
                                             strings.format(R.string.recap_share_lad, label),
-                                            72f,
-                                            116f,
-                                            936f,
+                                            76f,
+                                            114f,
+                                            928f,
                                             30f,
                                             true,
                                             1,
-                                            accent,
+                                            accentPrimary,
                                         )
+                                        // Clean M3E eyebrow capsule
+                                        paint.textSize = 30f
+                                        paint.typeface = Typeface.create(font, Typeface.BOLD)
+                                        val tagW = (paint.measureText(slide.title) + 76f).coerceAtMost(860f)
+                                        paint.color = Color.argb(46, 213, 182, 255)
+                                        c.drawRoundRect(
+                                            RectF(112f, contentTop - 44f, 112f + tagW, contentTop + 22f),
+                                            33f,
+                                            33f,
+                                            paint,
+                                        )
+                                        paint.color = accentSecondary
+                                        c.drawCircle(142f, contentTop - 11f, 9f, paint)
+                                        text(
+                                            slide.title,
+                                            166f,
+                                            contentTop,
+                                            tagW - 68f,
+                                            30f,
+                                            true,
+                                            1,
+                                            Color.WHITE,
+                                        )
+
                                         var y =
                                             text(
-                                                slide.eyebrow,
-                                                124f,
-                                                contentTop,
-                                                832f,
-                                                28f,
-                                                true,
-                                                1,
-                                                accent,
-                                            )
-                                        y = text(slide.title, 124f, y + 32f, 832f, 54f, maxLines = 2)
-                                        y =
-                                            text(
                                                 slide.value,
-                                                124f,
-                                                y + 44f,
-                                                832f,
-                                                if (slide.value.length < 12) 104f else 62f,
-                                                maxLines = 2,
+                                                112f,
+                                                contentTop + 132f,
+                                                856f,
+                                                if (slide.value.length < 10) 118f else 70f,
+                                                true,
+                                                2,
+                                                accentPrimary,
                                             )
                                         text(
                                             slide.caption,
-                                            124f,
-                                            y + 24f,
-                                            832f,
+                                            112f,
+                                            y + 18f,
+                                            856f,
                                             34f,
                                             false,
                                             2,
-                                            mix(accent, Color.WHITE, 0.65f),
+                                            inkMuted,
                                         )
 
-                                        if (slide.ranking.isNotEmpty()) {
-                                            slide.ranking.take(3).forEachIndexed { i, r ->
-                                                val rowTop = 1320f + i * 136f
-                                                paint.color = secondaryCardBg
-                                                c.drawRoundRect(
-                                                    RectF(64f, rowTop, 1016f, rowTop + 120f),
-                                                    44f,
-                                                    44f,
-                                                    paint,
-                                                )
-                                                text(
-                                                    strings.format(
-                                                        R.string.min,
-                                                        i + 1,
-                                                        r.name,
-                                                        r.listenedMs / 60000,
-                                                    ),
-                                                    112f,
-                                                    rowTop + 74f,
-                                                    856f,
-                                                    34f,
-                                                    true,
-                                                    1,
-                                                )
-                                            }
+                                        // Lower ticket barcode waveform from 24-hour distribution
+                                        val hours = stats.hours.ifEmpty { List(24) { 1L } }
+                                        val maxH = (hours.maxOrNull() ?: 1L).coerceAtLeast(1L)
+                                        val barGap = 10f
+                                        val barW = (856f - barGap * 23f) / 24f
+                                        val barBaseY = 1560f
+                                        hours.forEachIndexed { h, v ->
+                                            val norm = (v.toFloat() / maxH).coerceAtLeast(0.18f)
+                                            val bh = 160f * norm
+                                            val left = 112f + h * (barW + barGap)
+                                            paint.color =
+                                                if (h == stats.favoriteHour) accentSecondary
+                                                else accentPrimary
+                                            c.drawRoundRect(
+                                                RectF(
+                                                    left,
+                                                    barBaseY - bh / 2f,
+                                                    left + barW,
+                                                    barBaseY + bh / 2f,
+                                                ),
+                                                barW / 2f,
+                                                barW / 2f,
+                                                paint,
+                                            )
                                         }
 
                                         text(
                                             strings[R.string.my_music_my_rhythm],
-                                            72f,
+                                            76f,
                                             1848f,
-                                            936f,
+                                            928f,
                                             28f,
                                             false,
                                             1,
-                                            accent,
+                                            accentPrimary,
                                         )
                                         val directory =
                                             File(context.cacheDir, "recaps").apply { mkdirs() }

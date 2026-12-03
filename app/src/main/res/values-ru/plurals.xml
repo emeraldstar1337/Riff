@@ -126,4 +126,28 @@
         <item quantity="many">минут музыки</item>
         <item quantity="other">минут музыки</item>
     </plurals>
+    <plurals name="album_count">
+        <item quantity="one">%1$s альбом</item>
+        <item quantity="few">%1$s альбома</item>
+        <item quantity="many">%1$s альбомов</item>
+        <item quantity="other">%1$s альбомов</item>
+    </plurals>
+    <plurals name="song_count">
+        <item quantity="one">%1$s песня</item>
+        <item quantity="few">%1$s песни</item>
+        <item quantity="many">%1$s песен</item>
+        <item quantity="other">%1$s песен</item>
+    </plurals>
+    <plurals name="times_count">
+        <item quantity="one">%1$s раз</item>
+        <item quantity="few">%1$s раза</item>
+        <item quantity="many">%1$s раз</item>
+        <item quantity="other">%1$s раз</item>
+    </plurals>
+    <plurals name="minutes_listening_label" tools:ignore="ImpliedQuantity">
+        <item quantity="one">минута прослушивания</item>
+        <item quantity="few">минуты прослушивания</item>
+        <item quantity="many">минут прослушивания</item>
+        <item quantity="other">минут прослушивания</item>
+    </plurals>
 </resources>

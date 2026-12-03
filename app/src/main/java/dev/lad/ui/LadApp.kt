@@ -128,7 +128,7 @@ fun LadApp(vm: LadViewModel = viewModel()) {
                             }
                 })
         }
-    var recap by remember { mutableStateOf<Triple<MusicStats, String, Boolean>?>(null) }
+    var recap by remember { mutableStateOf<Triple<MusicStats, String, RecapKind>?>(null) }
     BackHandler(enabled = recap != null) { recap = null }
     val snack = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -410,7 +410,7 @@ fun LadApp(vm: LadViewModel = viewModel()) {
                                         onAdd = add,
                                         onPlaylist = { nav.navigate("playlist/$it") },
                                         onSeasonRecap = { s, label ->
-                                            recap = Triple(s, label, false)
+                                            recap = Triple(s, label, RecapKind.SEASON)
                                         },
                                     )
                                 }
@@ -489,7 +489,12 @@ fun LadApp(vm: LadViewModel = viewModel()) {
                                         tracks,
                                         runs = statsRuns,
                                         onRecap = { s, label, year ->
-                                            recap = Triple(s, label, year)
+                                            recap =
+                                                Triple(
+                                                    s,
+                                                    label,
+                                                    if (year) RecapKind.YEAR else RecapKind.SEASON,
+                                                )
                                         },
                                         onMarkSeasonSeen = { key ->
                                             vm.updateSettings { it.copy(seenSeasonRecap = key) }
@@ -503,7 +508,10 @@ fun LadApp(vm: LadViewModel = viewModel()) {
                                         vm,
                                         onDuplicates = { nav.navigate("duplicates") },
                                         onSeasonRecap = { s, label ->
-                                            recap = Triple(s, label, false)
+                                            recap = Triple(s, label, RecapKind.SEASON)
+                                        },
+                                        onCurrentRecap = { s, label ->
+                                            recap = Triple(s, label, RecapKind.CURRENT)
                                         },
                                         onDemo = { year ->
                                             recap =
@@ -511,7 +519,7 @@ fun LadApp(vm: LadViewModel = viewModel()) {
                                                     RecapGenerator.demo(tracks),
                                                     if (year) strings[R.string.demo_your_year]
                                                     else strings[R.string.demo_your_summer],
-                                                    year,
+                                                    if (year) RecapKind.YEAR else RecapKind.SEASON,
                                                 )
                                         },
                                     )

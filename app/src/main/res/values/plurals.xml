@@ -84,4 +84,20 @@
         <item quantity="one">minute of music</item>
         <item quantity="other">minutes of music</item>
     </plurals>
+    <plurals name="album_count">
+        <item quantity="one">%1$s album</item>
+        <item quantity="other">%1$s albums</item>
+    </plurals>
+    <plurals name="song_count">
+        <item quantity="one">%1$s song</item>
+        <item quantity="other">%1$s songs</item>
+    </plurals>
+    <plurals name="times_count">
+        <item quantity="one">%1$s time</item>
+        <item quantity="other">%1$s times</item>
+    </plurals>
+    <plurals name="minutes_listening_label" tools:ignore="ImpliedQuantity">
+        <item quantity="one">minute of listening</item>
+        <item quantity="other">minutes of listening</item>
+    </plurals>
 </resources>

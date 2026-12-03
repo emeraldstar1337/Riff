@@ -28,6 +28,7 @@ class RecapGeneratorTest {
         assertEquals(1, stats.plays)
         assertEquals(1, stats.uniqueTracks)
         assertEquals(1, stats.uniqueArtists)
+        assertEquals(1, stats.uniqueAlbums)
         assertEquals(33500L, stats.totalMs)
     }
 
@@ -38,12 +39,43 @@ class RecapGeneratorTest {
             RecapGenerator.slides(
                 stats,
                 "2026",
-                true,
+                RecapKind.YEAR,
                 dev.lad.i18n.TextProvider { id, _ -> "message:$id" },
             )
-        assertEquals(10, slides.size)
+        assertEquals(7, slides.size)
         assertEquals(5, stats.tracks.size)
+        assertTrue(stats.artists.size >= 5)
+        assertTrue(stats.uniqueAlbums > 0)
         assertTrue(slides.all { it.title.isNotBlank() && it.value.isNotBlank() })
+        assertEquals(
+            listOf(
+                RecapSlideType.HERO,
+                RecapSlideType.TIME,
+                RecapSlideType.TOP_TRACK,
+                RecapSlideType.TOP_ARTIST,
+                RecapSlideType.ARTIST_MIX,
+                RecapSlideType.TOP_ALBUM,
+                RecapSlideType.FINALE,
+            ),
+            slides.map { it.type },
+        )
+    }
+
+    @Test
+    fun currentWindowCoversAllRecordedListeningHistory() {
+        val now = ZonedDateTime.of(2026, 12, 2, 18, 0, 0, 0, ZoneOffset.UTC)
+        val w = RecapGenerator.current(now)
+        assertEquals(0L, w.start)
+        assertEquals(now.toInstant().toEpochMilli() + 1, w.end)
+        val slides =
+            RecapGenerator.slides(
+                RecapGenerator.demo(),
+                "Now",
+                RecapKind.CURRENT,
+                dev.lad.i18n.TextProvider { id, _ -> "message:$id" },
+            )
+        assertEquals(7, slides.size)
+        assertEquals(RecapSlideType.HERO, slides.first().type)
     }
 
     @Test

@@ -21,6 +21,22 @@ enum class Season(val label: String) {
     AUTUMN("Autumn"),
 }
 
+enum class RecapKind {
+    SEASON,
+    YEAR,
+    CURRENT,
+}
+
+enum class RecapSlideType {
+    HERO,
+    TIME,
+    TOP_TRACK,
+    TOP_ARTIST,
+    ARTIST_MIX,
+    TOP_ALBUM,
+    FINALE,
+}
+
 enum class RecapThemeShape {
     FLOWER,
     CLOVER,
@@ -58,6 +74,7 @@ data class MusicStats(
     val genres: List<Ranking> = emptyList(),
     val days: Map<LocalDate, Long> = emptyMap(),
     val hours: List<Long> = List(24) { 0L },
+    val uniqueAlbums: Int = albums.size,
 ) {
     val favoriteHour
         get() = hours.indices.maxByOrNull { hours[it] } ?: 0
@@ -76,6 +93,7 @@ data class RecapSlide(
     val shape: RecapThemeShape = RecapThemeShape.FLOWER,
     val countTarget: Long? = null,
     val hours: List<Long> = emptyList(),
+    val type: RecapSlideType = RecapSlideType.HERO,
 )
 
 object RecapGenerator {
@@ -94,6 +112,10 @@ object RecapGenerator {
             period.label,
         )
     }
+
+    /** Live all-time recap up to [now], independent of season or calendar year. */
+    fun current(now: ZonedDateTime = ZonedDateTime.now()): TimeWindow =
+        period(Period.ALL, now).copy(label = "Current")
 
     fun season(season: Season, year: Int, zone: ZoneId = ZoneId.systemDefault()): TimeWindow {
         val date =
@@ -173,13 +195,18 @@ object RecapGenerator {
             key: (Listen) -> String,
             detail: (Listen) -> String,
             track: Boolean = false,
+            displayName: ((Listen, String) -> String)? = null,
         ): List<Ranking> =
             rows
                 .groupBy(key)
                 .map { (name, group) ->
                     val first = group.first()
                     Ranking(
-                        if (track) first.title else name,
+                        when {
+                            displayName != null -> displayName(first, name)
+                            track -> first.title
+                            else -> name
+                        },
                         detail(first),
                         group.sumOf { it.listenedMs },
                         group.count { it.counted },
@@ -192,6 +219,18 @@ object RecapGenerator {
                         .thenByDescending { it.plays }
                         .thenBy { it.name }
                 )
+        val albumRanks =
+            rank(
+                key = { "${it.album} • ${credits.artists(it.artist).first().name}" },
+                detail = { credits.artists(it.artist).first().name },
+                displayName = { first, fallback -> first.album.ifBlank { fallback } },
+            )
+        val countedAlbums =
+            rows
+                .filter { it.counted }
+                .map { "${it.album.ifBlank { it.title }}::${credits.artists(it.artist).first().key}" }
+                .distinct()
+                .size
         val days =
             rows
                 .groupBy { Instant.ofEpochMilli(it.startedAt).atZone(zone).toLocalDate() }
@@ -201,23 +240,22 @@ object RecapGenerator {
                 .groupBy { Instant.ofEpochMilli(it.startedAt).atZone(zone).hour }
                 .mapValues { (_, v) -> v.sumOf { it.listenedMs } }
         return MusicStats(
-            rows.sumOf { it.listenedMs },
-            rows.count { it.counted },
-            rows.filter { it.counted }.map { it.trackId }.distinct().size,
-            rows
-                .filter { it.counted }
-                .flatMap { credits.artists(it.artist) }
-                .distinctBy { it.key }
-                .size,
-            rank({ it.trackId.toString() }, { it.artist }, true),
-            artistRanks,
-            rank(
-                { "${it.album} • ${credits.artists(it.artist).first().name}" },
-                { credits.artists(it.artist).first().name },
-            ),
-            rank({ it.genre.ifBlank { "Not specified" } }, { "Genre" }),
-            days,
-            List(24) { byHour[it] ?: 0 },
+            totalMs = rows.sumOf { it.listenedMs },
+            plays = rows.count { it.counted },
+            uniqueTracks = rows.filter { it.counted }.map { it.trackId }.distinct().size,
+            uniqueArtists =
+                rows
+                    .filter { it.counted }
+                    .flatMap { credits.artists(it.artist) }
+                    .distinctBy { it.key }
+                    .size,
+            tracks = rank({ it.trackId.toString() }, { it.artist }, true),
+            artists = artistRanks,
+            albums = albumRanks,
+            genres = rank({ it.genre.ifBlank { "Not specified" } }, { "Genre" }),
+            days = days,
+            hours = List(24) { byHour[it] ?: 0 },
+            uniqueAlbums = countedAlbums,
         )
     }
 
@@ -230,10 +268,27 @@ object RecapGenerator {
                 "After the Rain",
                 "Before Dawn",
             )
-        val artists = listOf("Moon", "Sea", "North", "Quiet City", "Orbit")
+        val artists =
+            listOf(
+                "Moon",
+                "Sea",
+                "North",
+                "Quiet City",
+                "Orbit",
+                "Velvet",
+                "Echo",
+                "Horizon",
+                "Solstice",
+                "Drift",
+            )
+        val distinctTracks =
+            tracks.distinctBy { it.album to it.artist } +
+                tracks.filterNot { candidate ->
+                    tracks.distinctBy { it.album to it.artist }.any { it.id == candidate.id }
+                }
         val ranks =
             (0..4).map { i ->
-                val t = tracks.getOrNull(i)
+                val t = distinctTracks.getOrNull(i)
                 Ranking(
                     t?.title ?: titles[i],
                     t?.artist ?: artists[i],
@@ -245,53 +300,87 @@ object RecapGenerator {
             }
         val credits =
             if (tracks.isNotEmpty()) ArtistCredits(tracks.map { it.artist }, true) else null
-        return MusicStats(
-            8642 * 60_000L,
-            2184,
-            312,
-            64,
-            ranks,
-            ranks
-                .mapIndexed { i, r ->
-                    val rawArtist = tracks.getOrNull(i)?.artist
-                    val artistName =
-                        rawArtist?.let { credits?.artists(it)?.firstOrNull()?.name ?: it }
-                            ?: artists[i]
-                    r.copy(
+        val realArtists =
+            distinctTracks
+                .mapIndexed { i, t ->
+                    val artistName = credits?.artists(t.artist)?.firstOrNull()?.name ?: t.artist
+                    Ranking(
                         name = artistName,
                         detail = "Artist",
-                        listenedMs = r.listenedMs * 3,
+                        listenedMs = (780 - (i * 55).coerceAtMost(600)) * 60_000L,
+                        plays = (180 - (i * 14).coerceAtMost(140)).coerceAtLeast(12),
+                        artwork = t.artwork,
                     )
                 }
-                .groupBy { it.name }
+                .groupBy { it.name.lowercase() }
                 .values
-                .map { rows ->
-                    rows
-                        .first()
-                        .copy(
-                            listenedMs = rows.sumOf { it.listenedMs },
-                            plays = rows.sumOf { it.plays },
-                        )
+                .map { group ->
+                    group.first().copy(
+                        listenedMs = group.sumOf { it.listenedMs },
+                        plays = group.sumOf { it.plays },
+                    )
                 }
-                .sortedByDescending { it.listenedMs },
+                .sortedByDescending { it.listenedMs }
+                .take(10)
+        val demoArtists =
+            if (realArtists.size >= 5) realArtists
+            else {
+                val existing = realArtists.map { it.name.lowercase() }.toSet()
+                realArtists +
+                    artists
+                        .filterNot { it.lowercase() in existing }
+                        .take(10 - realArtists.size)
+                        .mapIndexed { idx, fallback ->
+                            val i = realArtists.size + idx
+                            Ranking(
+                                name = fallback,
+                                detail = "Artist",
+                                listenedMs = (540 - i * 42).coerceAtLeast(90) * 60_000L,
+                                plays = (120 - i * 10).coerceAtLeast(15),
+                                artwork = "",
+                            )
+                        }
+            }
+        val demoAlbums =
             ranks
                 .mapIndexed { i, r ->
-                    r.copy(name = tracks.getOrNull(i)?.album ?: "Chapter ${i+1}", detail = r.detail)
+                    r.copy(
+                        name = distinctTracks.getOrNull(i)?.album?.ifBlank { "Chapter ${i + 1}" }
+                            ?: "Chapter ${i + 1}",
+                        detail = r.detail,
+                        listenedMs = (320 - i * 45) * 60_000L,
+                        plays = 64 - i * 10,
+                    )
                 }
                 .groupBy { it.name to it.detail }
                 .values
                 .map { rows ->
-                    rows
-                        .first()
-                        .copy(
-                            listenedMs = rows.sumOf { it.listenedMs },
-                            plays = rows.sumOf { it.plays },
-                        )
+                    rows.first().copy(
+                        listenedMs = rows.sumOf { it.listenedMs },
+                        plays = rows.sumOf { it.plays },
+                    )
                 }
-                .sortedByDescending { it.listenedMs },
-            listOf(Ranking("Indie", "Genre", 4_000 * 60_000L, 900)),
-            mapOf(LocalDate.now().minusDays(7) to 240 * 60_000L),
-            List(24) { if (it in 18..23) (it - 16) * 60_000L else 20_000L },
+                .sortedByDescending { it.listenedMs }
+        return MusicStats(
+            totalMs = 13_407 * 60_000L,
+            plays = 2_184,
+            uniqueTracks = 312,
+            uniqueArtists = demoArtists.size.coerceAtLeast(64),
+            tracks = ranks,
+            artists = demoArtists,
+            albums = demoAlbums,
+            genres = listOf(Ranking("Indie", "Genre", 4_000 * 60_000L, 900)),
+            days = mapOf(LocalDate.now().minusDays(7) to 240 * 60_000L),
+            hours =
+                List(24) { h ->
+                    when (h) {
+                        in 19..23 -> (h - 15) * 90_000L
+                        in 8..11 -> 120_000L
+                        in 13..18 -> 180_000L
+                        else -> 35_000L
+                    }
+                },
+            uniqueAlbums = 48,
         )
     }
 
@@ -300,135 +389,113 @@ object RecapGenerator {
         label: String,
         year: Boolean,
         strings: dev.lad.i18n.TextProvider,
+    ): List<RecapSlide> =
+        slides(stats, label, if (year) RecapKind.YEAR else RecapKind.SEASON, strings)
+
+    fun slides(
+        stats: MusicStats,
+        label: String,
+        kind: RecapKind,
+        strings: dev.lad.i18n.TextProvider,
     ): List<RecapSlide> {
         val minutes = stats.totalMs / 60_000
-        val top = stats.tracks.firstOrNull()
-        val artist = stats.artists.firstOrNull()
-        val album = stats.albums.firstOrNull()
+        val topTrack = stats.tracks.firstOrNull()
+        val topArtist = stats.artists.firstOrNull()
+        val topAlbum = stats.albums.firstOrNull()
+        val heroSticker =
+            when (kind) {
+                RecapKind.YEAR -> strings[R.string.recap_sticker_pressed_play]
+                RecapKind.SEASON -> strings[R.string.recap_sticker_pressed_play_season]
+                RecapKind.CURRENT -> strings[R.string.recap_sticker_pressed_play_now]
+            }
+        val heroValue =
+            when (kind) {
+                RecapKind.CURRENT -> strings[R.string.current_recap_hero_title]
+                else -> label
+            }
         return listOf(
             RecapSlide(
                 eyebrow = strings[R.string.lad_recap],
-                title = strings[R.string.your_music],
-                value = label,
+                title = heroSticker,
+                value = heroValue,
                 caption =
                     strings.format(
-                        R.string.the_soundtrack_to_your_life,
-                        if (year) strings[R.string.all_year] else strings[R.string.this_season],
+                        R.string.plays_tracks_artists,
+                        strings.plural(R.plurals.play_count, stats.plays, stats.plays),
+                        strings.plural(R.plurals.artist_count, stats.uniqueArtists, stats.uniqueArtists),
+                        strings.plural(R.plurals.album_count, stats.uniqueAlbums, stats.uniqueAlbums),
                     ),
-                shape = RecapThemeShape.FLOWER,
+                ranking = stats.tracks.take(3),
+                shape = RecapThemeShape.COOKIE,
+                type = RecapSlideType.HERO,
             ),
             RecapSlide(
                 eyebrow = strings[R.string.every_minute],
-                title = strings[R.string.time_to_listen],
+                title = strings[R.string.recap_sticker_time],
                 value = "%,d".format(minutes),
-                caption =
-                    strings.format(
-                        R.string.minutes_of_music_hours,
-                        strings.plural(R.plurals.music_minutes_label, minutes),
-                        strings.plural(R.plurals.hours, minutes / 60, minutes / 60),
-                    ),
-                teaser = strings[R.string.recap_teaser_minutes],
-                shape = RecapThemeShape.SUNNY,
+                caption = strings.plural(R.plurals.minutes_listening_label, minutes),
+                shape = RecapThemeShape.CIRCLE,
                 countTarget = minutes,
-            ),
-            RecapSlide(
-                eyebrow = strings[R.string.your_rhythm],
-                title = strings[R.string.on_repeat],
-                value = stats.plays.toString(),
-                caption =
-                    strings.format(
-                        R.string.plays_different_tracks,
-                        strings.plural(R.plurals.plays, stats.plays),
-                        strings.plural(
-                            R.plurals.different_track_count,
-                            stats.uniqueTracks,
-                            stats.uniqueTracks,
-                        ),
-                    ),
-                shape = RecapThemeShape.COOKIE,
-                countTarget = stats.plays.toLong(),
+                hours = stats.hours,
+                type = RecapSlideType.TIME,
             ),
             RecapSlide(
                 eyebrow = strings[R.string.recap_generator_on_repeat],
-                title = strings[R.string.top_track],
-                value = top?.name ?: strings[R.string.more_to_come],
-                caption = top?.detail ?: strings[R.string.listen_to_music_to_see_it],
-                ranking = listOfNotNull(top),
-                teaser = strings[R.string.recap_teaser_track],
-                shape = RecapThemeShape.FLOWER,
-            ),
-            RecapSlide(
-                eyebrow = strings[R.string.your_top_five],
-                title = strings[R.string.tracks_that_stayed_with_you],
-                value = "TOP 5",
-                caption = strings[R.string.ranked_by_listening_time],
-                ranking = stats.tracks.take(5),
+                title = strings[R.string.recap_sticker_top_track],
+                value = topTrack?.name ?: strings[R.string.more_to_come],
+                caption = topTrack?.detail ?: strings[R.string.listen_to_music_to_see_it],
+                ranking = stats.tracks.take(4),
                 shape = RecapThemeShape.COOKIE,
+                type = RecapSlideType.TOP_TRACK,
             ),
             RecapSlide(
                 eyebrow = strings[R.string.your_voice],
-                title = strings[R.string.top_artist],
-                value = artist?.name ?: strings[R.string.new_discoveries],
+                title = strings[R.string.recap_sticker_top_artist],
+                value = topArtist?.name ?: strings[R.string.new_discoveries],
                 caption =
                     strings.plural(
                         R.plurals.artists_in_your_history,
                         stats.uniqueArtists,
                         stats.uniqueArtists,
                     ),
-                ranking = listOfNotNull(artist),
-                teaser = strings[R.string.recap_teaser_artist],
-                shape = RecapThemeShape.CLOVER,
+                ranking = stats.artists.take(5),
+                shape = RecapThemeShape.FLOWER,
+                type = RecapSlideType.TOP_ARTIST,
             ),
             RecapSlide(
                 eyebrow = strings[R.string.close_to_your_heart],
-                title = strings[R.string.favourite_artists],
-                value = "TOP 5",
-                caption = strings[R.string.the_artists_you_keep_coming_back],
-                ranking = stats.artists.take(5),
+                title = strings[R.string.recap_sticker_artist_mix],
+                value =
+                    strings.plural(
+                        R.plurals.artist_count,
+                        stats.uniqueArtists,
+                        stats.uniqueArtists,
+                    ),
+                caption =
+                    strings.plural(R.plurals.song_count, stats.uniqueTracks, stats.uniqueTracks),
+                ranking = stats.artists.take(12),
                 shape = RecapThemeShape.CLOVER,
+                countTarget = stats.uniqueArtists.toLong(),
+                type = RecapSlideType.ARTIST_MIX,
             ),
             RecapSlide(
                 eyebrow = strings[R.string.the_whole_story],
-                title = strings[R.string.top_album],
-                value = album?.name ?: strings[R.string.the_first_chapter],
-                caption =
-                    (album?.let { it.listenedMs / 60_000 } ?: 0L).let { albumMinutes ->
-                        strings.plural(
-                            R.plurals.minutes_with_your_top_album_your,
-                            albumMinutes,
-                            albumMinutes,
-                        )
-                    },
+                title = strings[R.string.recap_sticker_top_album],
+                value = topAlbum?.name ?: strings[R.string.the_first_chapter],
+                caption = topAlbum?.detail ?: strings[R.string.listen_to_music_to_see_it],
                 ranking = stats.albums.take(5),
-                teaser = strings[R.string.recap_teaser_album],
                 shape = RecapThemeShape.SUNNY,
-            ),
-            RecapSlide(
-                eyebrow = strings[R.string.your_time],
-                title = strings[R.string.a_day_of_music],
-                value = stats.bestDay?.toString() ?: strings[R.string.still_to_come],
-                caption = strings.format(R.string.you_listen_most_often_around, stats.favoriteHour),
-                teaser = strings[R.string.recap_teaser_time],
-                shape = RecapThemeShape.CIRCLE,
-                hours = stats.hours,
+                type = RecapSlideType.TOP_ALBUM,
             ),
             RecapSlide(
                 eyebrow = strings[R.string.keep_the_feeling],
-                title = label,
-                value = strings.plural(R.plurals.hours, minutes / 60, minutes / 60),
-                caption =
-                    strings.format(
-                        R.string.plays_tracks_artists,
-                        strings.plural(R.plurals.play_count, stats.plays, stats.plays),
-                        strings.plural(R.plurals.tracks, stats.uniqueTracks, stats.uniqueTracks),
-                        strings.plural(
-                            R.plurals.artist_count,
-                            stats.uniqueArtists,
-                            stats.uniqueArtists,
-                        ),
-                    ),
+                title = strings[R.string.recap_sticker_summary],
+                value = label,
+                caption = strings.plural(R.plurals.hours, minutes / 60, minutes / 60),
                 ranking = stats.tracks.take(3),
                 shape = RecapThemeShape.FLOWER,
+                hours = stats.hours,
+                type = RecapSlideType.FINALE,
             ),
         )
     }

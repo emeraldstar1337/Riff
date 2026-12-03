@@ -160,6 +160,7 @@ fun SettingsScreen(
     onDemo: (Boolean) -> Unit,
     onDuplicates: () -> Unit = {},
     onSeasonRecap: (MusicStats, String) -> Unit = { _, _ -> },
+    onCurrentRecap: (MusicStats, String) -> Unit = { _, _ -> },
 ) {
     val strings = rememberText()
     val scope = rememberCoroutineScope()
@@ -307,6 +308,22 @@ fun SettingsScreen(
                             strings = strings,
                             seasonYear = seasonYear,
                             onSeasonYearChange = { seasonYear = it },
+                            onOpenCurrent = {
+                                scope.launch {
+                                    val aggregated =
+                                        withContext(Dispatchers.Default) {
+                                            RecapGenerator.aggregate(
+                                                history,
+                                                RecapGenerator.current(),
+                                                mergeArtists = settings.mergeArtists,
+                                            )
+                                        }
+                                    onCurrentRecap(
+                                        aggregated,
+                                        strings[R.string.current_recap_label],
+                                    )
+                                }
+                            },
                             onOpenSeason = { season ->
                                 val chosenYear = seasonYear
                                 scope.launch {
@@ -1028,6 +1045,7 @@ private fun LazyListScope.historySettingsSection(
     strings: TextResources,
     seasonYear: Int,
     onSeasonYearChange: (Int) -> Unit,
+    onOpenCurrent: () -> Unit,
     onOpenSeason: (Season) -> Unit,
     onUpdate: ((Settings) -> Settings) -> Unit,
     onDemo: (Boolean) -> Unit,
@@ -1052,6 +1070,15 @@ private fun LazyListScope.historySettingsSection(
         ) {
             onUpdate { current -> current.copy(recapArtwork = it) }
         }
+    }
+    item { SectionTitle(strings[R.string.current_recap_section]) }
+    item {
+        SettingsAction(
+            strings[R.string.current_recap_title],
+            strings[R.string.current_recap_subtitle],
+            Icons.Default.Bolt,
+            onOpenCurrent,
+        )
     }
     item {
         SectionTitle(
