@@ -412,18 +412,34 @@ internal fun ExpressiveActions(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Text(title, style = MaterialTheme.typography.headlineSmall)
+            Text(
+                title,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
             if (detail.isNotBlank())
                 Text(
                     detail,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-            Spacer(Modifier.height(8.dp))
-            actions.forEach { action ->
-                StyleChoice(action.title, action.detail, false, action.icon, onClick = action.run)
+            Spacer(Modifier.height(10.dp))
+            actions.forEachIndexed { idx, action ->
+                StyleChoice(
+                    title = action.title,
+                    description = action.detail,
+                    selected = false,
+                    icon = action.icon,
+                    shape = segmentedItemShape(idx, actions.size),
+                    showChevron = false,
+                    onClick = action.run,
+                )
             }
             Spacer(Modifier.height(20.dp))
         }
@@ -437,6 +453,7 @@ internal fun StyleChoice(
     selected: Boolean,
     icon: ImageVector,
     shape: Shape? = null,
+    showChevron: Boolean = shape != null,
     onClick: () -> Unit,
 ) {
     val strings = rememberText()
@@ -505,7 +522,7 @@ internal fun StyleChoice(
                         strings[R.string.selection_label],
                         tint = MaterialTheme.colorScheme.primary,
                     )
-                else if (shape != null)
+                else if (showChevron)
                     Icon(
                         Icons.Default.ChevronRight,
                         null,
@@ -577,8 +594,8 @@ internal fun MiniStylePreview(settings: Settings) {
                 color = MaterialTheme.colorScheme.primary,
             )
             Surface(
-                shape = RoundedCornerShape(26.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
             ) {
                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
                     Row(
@@ -586,35 +603,59 @@ internal fun MiniStylePreview(settings: Settings) {
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (settings.miniStyle != "slim")
-                            Artwork(null, strings[R.string.lad], Modifier.size(48.dp))
+                            Artwork(null, strings[R.string.lad], Modifier.size(46.dp), 16)
                         Column(Modifier.weight(1f)) {
                             Text(
                                 strings[R.string.your_favourite_track],
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                if (settings.miniStyle == "expanded") "1:24 / 3:42"
+                                if (settings.miniStyle == "expanded") "1:24 · 3:42"
                                 else strings[R.string.artist],
                                 style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                        ) {
                             Icon(
                                 Icons.Default.Pause,
                                 null,
-                                Modifier.padding(12.dp),
+                                Modifier.padding(10.dp).size(22.dp),
                                 tint = MaterialTheme.colorScheme.onPrimary,
                             )
                         }
-                        Icon(Icons.Default.SkipNext, null, Modifier.size(24.dp))
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                        ) {
+                            Icon(
+                                Icons.Default.SkipNext,
+                                null,
+                                Modifier.padding(10.dp).size(20.dp),
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
                     }
-                    Spacer(Modifier.height(10.dp))
-                    LinearProgressIndicator(
-                        progress = { 0.38f },
-                        Modifier.fillMaxWidth().height(3.dp),
-                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (settings.seekStyle.startsWith("wave")) {
+                        LinearWavyProgressIndicator(
+                            progress = { 0.42f },
+                            modifier = Modifier.fillMaxWidth().height(6.dp),
+                            amplitude = { 0.5f },
+                            wavelength = 18.dp,
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            progress = { 0.42f },
+                            Modifier.fillMaxWidth().height(3.dp),
+                        )
+                    }
                 }
             }
             Text(
@@ -650,24 +691,44 @@ internal fun NavigationPreview(selected: List<String>, names: Map<String, String
                 color = MaterialTheme.colorScheme.primary,
             )
             Surface(
-                shape = RoundedCornerShape(28.dp),
+                shape =
+                    if (LocalLadSettings.current.navStyle == "dock") CircleShape
+                    else RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
             ) {
                 Row(
-                    Modifier.fillMaxWidth().padding(8.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                 ) {
                     selected.forEachIndexed { index, key ->
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color =
-                                if (index == 0) MaterialTheme.colorScheme.primaryContainer
-                                else Color.Transparent,
+                        val active = index == 0
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Icon(
-                                icons[key] ?: Icons.Default.Home,
-                                names[key],
-                                Modifier.padding(12.dp).size(24.dp),
+                            Surface(
+                                shape = CircleShape,
+                                color =
+                                    if (active) MaterialTheme.colorScheme.secondaryContainer
+                                    else Color.Transparent,
+                            ) {
+                                Icon(
+                                    icons[key] ?: Icons.Default.Home,
+                                    names[key],
+                                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp).size(20.dp),
+                                    tint =
+                                        if (active) MaterialTheme.colorScheme.onSecondaryContainer
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(
+                                names[key] ?: key,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color =
+                                    if (active) MaterialTheme.colorScheme.secondary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
                             )
                         }
                     }
@@ -684,7 +745,8 @@ internal fun NavigationPreview(selected: List<String>, names: Map<String, String
 @Composable
 internal fun LyricsStylePreview(settings: Settings) {
     val strings = rememberText()
-    CompositionLocalProvider(LocalLadSettings provides settings.copy(animations = false)) {
+    val wordPreview = settings.lyricsMode != "lines"
+    CompositionLocalProvider(LocalLadSettings provides settings.copy(animations = wordPreview)) {
         Surface(
             shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -703,12 +765,19 @@ internal fun LyricsStylePreview(settings: Settings) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
-                LyricLineText(LyricLine(0, strings[R.string.the_music_stays_with_you]), true, 0, {})
                 LyricLineText(
-                    LyricLine(1000, strings[R.string.every_line_follows_your_rhythm]),
-                    false,
-                    0,
-                    {},
+                    line = LyricLine(0, strings[R.string.the_music_stays_with_you]),
+                    active = true,
+                    positionMs = if (wordPreview) 1450L else 0L,
+                    onClick = {},
+                    endTimeMs = 2800L,
+                )
+                LyricLineText(
+                    line = LyricLine(2800L, strings[R.string.every_line_follows_your_rhythm]),
+                    active = false,
+                    positionMs = if (wordPreview) 1450L else 0L,
+                    onClick = {},
+                    distance = 1,
                 )
             }
         }
@@ -718,28 +787,24 @@ internal fun LyricsStylePreview(settings: Settings) {
 @Composable
 internal fun GlowStylePreview(settings: Settings, seed: Color? = null) {
     val strings = rememberText()
-    CompositionLocalProvider(LocalLadSettings provides settings.copy(animations = false)) {
+    val liveMotion = settings.animations && (settings.glowMotion || settings.glowShapes)
+    CompositionLocalProvider(LocalLadSettings provides settings) {
         Surface(shape = RoundedCornerShape(32.dp)) {
             AmbientBackdrop(
                 seed ?: MaterialTheme.colorScheme.primary,
                 enabled = settings.ambientBackground,
-                animations = false,
-                modifier = Modifier.fillMaxWidth().height(180.dp),
+                animations = liveMotion,
+                modifier = Modifier.fillMaxWidth().height(196.dp),
             ) {
                 Column(
                     Modifier.align(Alignment.Center).padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(
-                        Icons.Default.AutoAwesome,
-                        null,
-                        Modifier.size(44.dp),
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(Modifier.height(12.dp))
+                    Artwork(null, strings[R.string.lad], Modifier.size(84.dp), 22)
                     Text(
                         strings[R.string.the_mood_of_your_music],
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
                 }

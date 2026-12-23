@@ -99,6 +99,24 @@ class QueueManager(private val random: Random = Random.Default) {
         return at
     }
 
+    fun enqueueNext(id: Long): Int {
+        val current = state.current
+        if (current == null) {
+            start(listOf(id), id, state.shuffle)
+            return 0
+        }
+        val at = state.index + 1
+        val entries =
+            state.entries
+                .filterIndexed { i, e ->
+                    i <= state.index || e.cycle != current.cycle || e.trackId != id
+                }
+                .toMutableList()
+        entries.add(at, QueueEntry(id, current.cycle, manual = true))
+        state = state.copy(entries = entries)
+        return at
+    }
+
     fun appendCycleIfNeeded(): List<QueueEntry> {
         val current = state.current ?: return emptyList()
         if (state.repeat != RepeatMode.QUEUE || state.source.isEmpty()) return emptyList()

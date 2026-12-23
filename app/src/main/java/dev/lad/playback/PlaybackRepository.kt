@@ -195,6 +195,13 @@ class PlaybackRepository(private val context: Context) {
 
     fun select(id: Long) = command("insert") { putLong("id", id) }
 
+    fun enqueueNext(id: Long) = command("enqueueNext") { putLong("id", id) }
+
+    fun clearError() {
+        mutable.value = mutable.value.copy(error = null)
+        command("clearError")
+    }
+
     fun toggle() = command("toggle")
 
     fun next() = command("next")

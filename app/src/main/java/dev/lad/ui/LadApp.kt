@@ -134,10 +134,10 @@ fun LadApp(vm: LadViewModel = viewModel()) {
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { if (permitted) vm.refresh(false) }
     LaunchedEffect(message, playback.error) {
-        (message ?: playback.error)?.let {
-            snack.showSnackbar(it)
-            vm.message.value = null
-        }
+        val text = message ?: playback.error ?: return@LaunchedEffect
+        val isPlaybackError = message == null && playback.error != null
+        snack.showSnackbar(text)
+        if (isPlaybackError) vm.playback.clearError() else vm.message.value = null
     }
     val detail by vm.selectedDetails.collectAsStateWithLifecycle()
     val audioOpen by vm.audioOpen.collectAsStateWithLifecycle()
@@ -185,7 +185,15 @@ fun LadApp(vm: LadViewModel = viewModel()) {
     }
 
     LadTheme(settings) {
-        CompositionLocalProvider(LocalTrackDetails provides vm::showDetails) {
+        CompositionLocalProvider(
+            LocalTrackDetails provides vm::showDetails,
+            LocalPlayNext provides { track ->
+                vm.playback.enqueueNext(track.id)
+                scope.launch {
+                    snack.showSnackbar(strings.format(R.string.playing_next_snack, track.title))
+                }
+            },
+        ) {
             val add: (Track) -> Unit = { addTrack = it }
             val showCollection: (String, List<Track>) -> Unit = { name, list ->
                 collectionName = name

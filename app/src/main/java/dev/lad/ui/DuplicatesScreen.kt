@@ -65,7 +65,13 @@ fun DuplicatesScreen(tracks: List<Track>, vm: LadViewModel) {
         }
         if (busy) item { LinearWavyProgressIndicator(Modifier.fillMaxWidth()) }
         error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
-        if (done && groups.isEmpty()) item { Text(strings[R.string.no_identical_files_found]) }
+        if (done && groups.isEmpty())
+            item {
+                EmptyState(
+                    strings[R.string.no_identical_files_found],
+                    strings[R.string.find_identical_files_using_sha_256],
+                )
+            }
         groups.forEachIndexed { i, group ->
             item {
                 SectionTitle(
@@ -73,53 +79,80 @@ fun DuplicatesScreen(tracks: List<Track>, vm: LadViewModel) {
                     strings.plural(R.plurals.identical_files, group.size, group.size),
                 )
             }
-            items(group, key = { "dup${it.id}" }) { t ->
-                Card {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(
-                            strings.metadata(t.title),
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Text(
-                            "${t.artist} · ${strings.folder(dev.lad.domain.FolderRules.folder(t.path))}",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        TextButton(
-                            {
-                                vm.hide(t)
-                                groups =
-                                    groups
-                                        .map { rows -> rows.filter { it.id != t.id } }
-                                        .filter { it.isNotEmpty() }
-                            },
-                            shapes = androidx.compose.material3.ButtonDefaults.shapes(),
+            item("dup-group-$i") {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    group.forEachIndexed { idx, t ->
+                        Surface(
+                            shape = segmentedItemShape(idx, group.size),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(strings[R.string.hide_this_copy])
+                            Column(
+                                Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    strings.metadata(t.title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    "${t.artist} · ${strings.folder(dev.lad.domain.FolderRules.folder(t.path))}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                FilledTonalButton(
+                                    onClick = {
+                                        vm.hide(t)
+                                        groups =
+                                            groups
+                                                .map { rows -> rows.filter { it.id != t.id } }
+                                                .filter { it.isNotEmpty() }
+                                    },
+                                    shapes = ButtonDefaults.shapes(),
+                                ) {
+                                    Text(strings[R.string.hide_this_copy])
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-        if (hidden.isNotEmpty())
+        if (hidden.isNotEmpty()) {
             item {
                 SectionTitle(
                     strings[R.string.hidden_files],
                     strings[R.string.audio_files_stay_on_your_device],
                 )
             }
-        items(hidden, key = { "hidden${it.trackId}" }) { edit ->
-            ListItem(
-                headlineContent = { Text(edit.title) },
-                supportingContent = { Text(edit.artist) },
-                trailingContent = {
-                    TextButton(
-                        { vm.unhide(edit.trackId) },
-                        shapes = androidx.compose.material3.ButtonDefaults.shapes(),
-                    ) {
-                        Text(strings[R.string.restore])
+            item("hidden-group") {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    hidden.forEachIndexed { idx, edit ->
+                        Surface(
+                            shape = segmentedItemShape(idx, hidden.size),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            ListItem(
+                                headlineContent = { Text(edit.title) },
+                                supportingContent = { Text(edit.artist) },
+                                colors =
+                                    ListItemDefaults.colors(
+                                        containerColor = androidx.compose.ui.graphics.Color.Transparent
+                                    ),
+                                trailingContent = {
+                                    FilledTonalButton(
+                                        { vm.unhide(edit.trackId) },
+                                        shapes = ButtonDefaults.shapes(),
+                                    ) {
+                                        Text(strings[R.string.restore])
+                                    }
+                                },
+                            )
+                        }
                     }
-                },
-            )
+                }
+            }
         }
     }
 }

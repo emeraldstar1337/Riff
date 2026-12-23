@@ -14,7 +14,9 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.filled.*
@@ -24,6 +26,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -211,23 +214,57 @@ fun SettingsScreen(
         ) {
             if (activePage == null) {
                 item("search") {
-                    OutlinedTextField(
-                        query,
-                        { query = it },
-                        Modifier.fillMaxWidth(),
-                        placeholder = { Text(strings[R.string.find_a_setting]) },
-                        shape = LadShapes.hero,
-                        singleLine = true,
-                        leadingIcon = { Icon(Icons.Default.Search, null) },
-                        trailingIcon =
-                            if (query.isNotEmpty()) {
-                                {
-                                    IconButton({ query = "" }) {
-                                        Icon(Icons.Default.Close, strings[R.string.clear])
-                                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth().height(56.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Search,
+                                null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                if (query.isEmpty()) {
+                                    Text(
+                                        strings[R.string.find_a_setting],
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
-                            } else null,
-                    )
+                                BasicTextField(
+                                    value = query,
+                                    onValueChange = { query = it },
+                                    singleLine = true,
+                                    textStyle =
+                                        MaterialTheme.typography.bodyLarge.copy(
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        ),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            if (query.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { query = "" },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        strings[R.string.clear],
+                                        Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
                 SettingsGroup.entries.forEach { group ->
                     val pages =
@@ -695,23 +732,28 @@ private fun LazyListScope.playerSettingsSection(
         )
     }
     item { MiniStylePreview(settings) }
-    listOf(
-            Triple("slim", R.string.slim, R.string.a_compact_row_with_music_and),
-            Triple("card", R.string.card, R.string.artwork_title_and_a_large_pause),
-            Triple("expanded", R.string.with_time, R.string.a_card_with_playback_time_and),
-        )
-        .forEach { (id, title, detail) ->
-            item {
+    item("mini-style-group") {
+        val miniStyles =
+            listOf(
+                Triple("slim", R.string.slim, R.string.a_compact_row_with_music_and),
+                Triple("card", R.string.card, R.string.artwork_title_and_a_large_pause),
+                Triple("expanded", R.string.with_time, R.string.a_card_with_playback_time_and),
+            )
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            miniStyles.forEachIndexed { idx, (id, title, detail) ->
                 StyleChoice(
                     strings[title],
                     strings[detail],
                     settings.miniStyle == id,
                     Icons.Default.PlayCircle,
+                    shape = segmentedItemShape(idx, miniStyles.size),
+                    showChevron = false,
                 ) {
                     onUpdate { it.copy(miniStyle = id) }
                 }
             }
         }
+    }
     item {
         SettingsNote(
             strings[R.string.widget_settings_title],
@@ -733,6 +775,18 @@ private fun LazyListScope.lyricsSettingsSection(
         )
     }
     item { LyricsStylePreview(settings) }
+    item { SectionTitle(strings[R.string.lyrics_mode_title]) }
+    item {
+        ChoiceChips(
+            settings.lyricsMode,
+            listOf(
+                "words" to strings[R.string.lyrics_mode_words],
+                "lines" to strings[R.string.lyrics_mode_lines],
+            ),
+        ) { mode ->
+            onUpdate { current -> current.copy(lyricsMode = mode) }
+        }
+    }
     item {
         ChoiceChips(
             settings.lyricsPreset,

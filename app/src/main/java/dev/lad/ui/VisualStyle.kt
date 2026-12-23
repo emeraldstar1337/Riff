@@ -265,8 +265,9 @@ fun AmbientBackdrop(
             if (settings.animations) tween(450, easing = FastOutSlowInEasing) else snap(),
             label = "backdrop seed",
         )
-    // Sync ambient drift to native display VSync (60/90/120Hz) instead of 12fps delay(83)
-    val motion = remember { mutableFloatStateOf(0f) }
+    // Continuous non-wrapping clock synced to native VSync (60/90/120Hz).
+    // Pauses in-place when playback pauses/seeks so shapes NEVER jump or reset!
+    val motion = remember { mutableDoubleStateOf(0.0) }
     LaunchedEffect(
         enabled,
         settings.glowMotion,
@@ -284,17 +285,15 @@ fun AmbientBackdrop(
         ) {
             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 var previous = 0L
-                val speed = settings.motionSpeed.coerceIn(0.3f, 1.5f)
+                val speed = settings.motionSpeed.coerceIn(0.3f, 1.5f).toDouble()
                 while (
                     isActive &&
                         (currentCoroutineContext()[MotionDurationScale]?.scaleFactor ?: 1f) > 0f
                 ) {
                     withFrameNanos { now ->
                         if (previous != 0L) {
-                            val dt = ((now - previous) / 1_000_000_000f).coerceIn(0f, 0.1f)
-                            motion.floatValue =
-                                ((motion.floatValue + dt * speed * PI.toFloat() / 18f) %
-                                    (2f * PI.toFloat()))
+                            val dt = ((now - previous) / 1_000_000_000.0).coerceIn(0.0, 0.05)
+                            motion.doubleValue += dt * speed * PI / 18.0
                         }
                         previous = now
                     }
@@ -308,97 +307,215 @@ fun AmbientBackdrop(
     Box(modifier) {
         Box(
             Modifier.matchParentSize().drawWithCache {
-                fun flower(lobes: Int, r0: Float): Path =
+                fun buildSilhouettePath(kind: String, r0: Float): Path =
                     Path().apply {
-                        for (step in 0..96) {
-                            val angle = step / 96f * 2f * PI.toFloat()
-                            val r = r0 * (0.88f + 0.12f * cos(lobes * angle))
-                            val x = cos(angle) * r
-                            val y = sin(angle) * r
+                        val steps = 120
+                        for (step in 0..steps) {
+                            val angle = step.toDouble() / steps * 2.0 * PI
+                            val polar =
+                                when (kind) {
+                                    "pebble" ->
+                                        (0.86 + 0.14 * cos(angle * 3.0) + 0.03 * sin(angle * 2.0))
+                                            .toFloat()
+                                    else -> expressivePolarRadius(kind, angle)
+                                }
+                            val r = r0 * polar
+                            val x = cos(angle).toFloat() * r
+                            val y = sin(angle).toFloat() * r
                             if (step == 0) moveTo(x, y) else lineTo(x, y)
                         }
                         close()
                     }
-                val centers =
-                    listOf(
-                        Offset(size.width * 0.15f, size.height * 0.18f),
-                        Offset(size.width * 0.90f, size.height * 0.43f),
-                        Offset(size.width * 0.16f, size.height * 0.61f),
-                    )
-                val shapes =
-                    if (enabled && settings.glowShapes)
-                        (0 until 3).map { i ->
+
+                // 4 curated M3 Expressive depth-layered shapes framing the hero cover artwork
+                val shapeSpecs =
+                    if (enabled && settings.glowShapes) {
+                        val kinds =
                             when (settings.shapeType) {
-                                "circle" -> flower(0, size.width * .20f * settings.shapeScale)
-                                "flower" -> flower(8, size.width * .23f * settings.shapeScale)
-                                "pebble" -> flower(3, size.width * .23f * settings.shapeScale)
-                                else ->
-                                    flower(
-                                        listOf(8, 3, 4)[i % 3],
-                                        size.width *
-                                            listOf(.27f, .20f, .17f)[i % 3] *
-                                            settings.shapeScale,
-                                    )
+                                "circle" -> listOf("circle", "circle", "circle", "circle")
+                                "flower" -> listOf("flower", "flower", "flower", "flower")
+                                "pebble" -> listOf("pebble", "squircle", "pebble", "squircle")
+                                else -> listOf("flower", "clover", "cookie", "sunny")
                             }
+                        val radii = listOf(0.24f, 0.17f, 0.19f, 0.135f)
+                        val anchors =
+                            listOf(
+                                Offset(size.width * 0.13f, size.height * 0.17f),
+                                Offset(size.width * 0.88f, size.height * 0.23f),
+                                Offset(size.width * 0.87f, size.height * 0.54f),
+                                Offset(size.width * 0.14f, size.height * 0.50f),
+                            )
+                        val scale = settings.shapeScale.coerceIn(0.5f, 1.6f)
+                        kinds.indices.map { i ->
+                            val r = size.minDimension * radii[i] * scale
+                            AmbientShapeSpec(
+                                path = buildSilhouettePath(kinds[i], r),
+                                anchor = anchors[i],
+                                radius = r,
+                                role = i % 3,
+                                foreground = i == 1 || i == 3,
+                                spinDirection = if (i % 2 == 0) 1f else -1f,
+                                speedMultiplier = listOf(0.75f, 1.15f, 0.9f, 1.35f)[i],
+                            )
                         }
-                    else emptyList()
-                val mainCenter = Offset(size.width * 0.5f, size.height * 0.36f)
-                val mainRadius = (size.width * 0.82f * radius).coerceAtLeast(1f)
-                val secCenter = Offset(size.width * 0.15f, size.height * 0.2f)
-                val secRadius = (size.width * 0.9f * radius).coerceAtLeast(1f)
+                    } else emptyList()
+
+                val baseHeroRadius = (size.minDimension * 0.95f * radius).coerceAtLeast(1f)
+                val baseAccentRadius = (size.minDimension * 0.78f * radius).coerceAtLeast(1f)
+
                 onDrawBehind {
                     val surface = animatedSurface.value
                     drawRect(surface)
                     if (!enabled) return@onDrawBehind
+
                     val currentSeed = animatedSeed.value
                     val dark = surface.luminance() < 0.4f
                     val lum = currentSeed.luminance()
-                    val tint = lerp(Color(lum, lum, lum, 1f), currentSeed, saturation)
-                    val glow = ((if (dark) 0.70f else 0.30f) * strength).coerceAtMost(0.95f)
-                    val phase = motion.floatValue
+                    val primaryTint = lerp(Color(lum, lum, lum, 1f), currentSeed, saturation)
+                    val secondaryTint =
+                        lerp(
+                            Color(lum, lum, lum, 1f),
+                            shiftHue(currentSeed, 28f, 0.92f),
+                            saturation,
+                        )
+                    val tertiaryTint =
+                        lerp(
+                            Color(lum, lum, lum, 1f),
+                            shiftHue(currentSeed, -34f, 0.88f),
+                            saturation,
+                        )
+
+                    val glow = ((if (dark) 0.62f else 0.28f) * strength).coerceAtMost(0.92f)
+                    val phase = motion.doubleValue
+
+                    // Layer 1: Primary hero cover halo breathing softly behind the artwork
+                    val heroBreath = (1.0 + sin(phase * 1.2) * 0.06).toFloat()
+                    val heroCenter =
+                        Offset(
+                            size.width * (0.50 + sin(phase * 0.7) * 0.055).toFloat(),
+                            size.height * (0.33 + cos(phase * 0.5) * 0.030).toFloat(),
+                        )
                     drawRect(
                         Brush.radialGradient(
-                            listOf(
-                                tint.copy(alpha = glow),
-                                tint.copy(alpha = glow * 0.45f),
-                                Color.Transparent,
-                            ),
-                            center = mainCenter,
-                            radius = mainRadius,
-                        ),
-                        alpha = if (settings.glowMotion) 0.94f + sin(phase) * 0.06f else 1f,
-                    )
-                    drawRect(
-                        Brush.radialGradient(
-                            listOf(tint.copy(alpha = glow * 0.48f), Color.Transparent),
-                            center = secCenter,
-                            radius = secRadius,
+                            colorStops =
+                                arrayOf(
+                                    0.00f to primaryTint.copy(alpha = glow),
+                                    0.38f to primaryTint.copy(alpha = glow * 0.56f),
+                                    0.72f to primaryTint.copy(alpha = glow * 0.16f),
+                                    1.00f to Color.Transparent,
+                                ),
+                            center = heroCenter,
+                            radius = (baseHeroRadius * heroBreath).coerceAtLeast(1f),
                         )
                     )
-                    if (shapes.isNotEmpty()) {
-                        val shapeTint = ambientShapeColor(tint, dark)
-                        val shapeAlpha =
-                            (settings.shapeOpacity *
-                                    if (dark)
-                                        1f + .7f * ((.35f - tint.luminance()) / .2f).coerceIn(0f, 1f)
-                                    else 1f)
-                                .coerceIn(0.02f, 0.32f)
-                        shapes.forEachIndexed { i, path ->
-                            val center = centers[i]
+
+                    // Layer 2: Warm-shifted secondary harmonic bloom orbiting upper-right
+                    val secCenter =
+                        Offset(
+                            size.width * (0.82 + cos(phase * 0.9) * 0.11).toFloat(),
+                            size.height * (0.21 + sin(phase * 0.65) * 0.06).toFloat(),
+                        )
+                    drawRect(
+                        Brush.radialGradient(
+                            colorStops =
+                                arrayOf(
+                                    0.00f to secondaryTint.copy(alpha = glow * 0.64f),
+                                    0.52f to secondaryTint.copy(alpha = glow * 0.22f),
+                                    1.00f to Color.Transparent,
+                                ),
+                            center = secCenter,
+                            radius = baseAccentRadius,
+                        )
+                    )
+
+                    // Layer 3: Cool-shifted tertiary bloom countering on lower-left
+                    val tertCenter =
+                        Offset(
+                            size.width * (0.17 + sin(phase * 0.85 + 1.4) * 0.10).toFloat(),
+                            size.height * (0.49 + cos(phase * 0.6 + 0.8) * 0.055).toFloat(),
+                        )
+                    drawRect(
+                        Brush.radialGradient(
+                            colorStops =
+                                arrayOf(
+                                    0.00f to tertiaryTint.copy(alpha = glow * 0.54f),
+                                    0.50f to tertiaryTint.copy(alpha = glow * 0.18f),
+                                    1.00f to Color.Transparent,
+                                ),
+                            center = tertCenter,
+                            radius = (baseAccentRadius * 0.92f).coerceAtLeast(1f),
+                        )
+                    )
+
+                    // Layer 4: Crisp, flat chromatic M3 Expressive silhouettes (no glass/frosted rim)
+                    if (shapeSpecs.isNotEmpty()) {
+                        fun richRoleColor(baseTint: Color): Color {
+                            val lifted =
+                                if (dark) lerp(baseTint, Color.White, 0.08f)
+                                else lerp(baseTint, Color.Black, 0.06f)
+                            return shiftHue(lifted, 0f, saturationScale = 1.18f)
+                        }
+                        val roleTints =
+                            listOf(
+                                richRoleColor(primaryTint),
+                                richRoleColor(tertiaryTint),
+                                richRoleColor(secondaryTint),
+                            )
+                        val baseShapeAlpha =
+                            (settings.shapeOpacity * (if (dark) 1.15f else 0.95f))
+                                .coerceIn(0.04f, 0.28f)
+
+                        shapeSpecs.forEachIndexed { i, spec ->
+                            val tint = roleTints[spec.role]
+                            val p = phase * spec.speedMultiplier.toDouble()
+                            val driftX = (sin(p + i * 1.7) * size.width * 0.045).toFloat()
+                            val driftY = (cos(p * 0.82 + i * 2.1) * size.height * 0.026).toFloat()
+                            val pulse = (1.0 + sin(p * 1.15 + i) * 0.04).toFloat()
+                            val baseAngle = i * 18.0 - 14.0
+                            val rotDeg =
+                                ((baseAngle + (p * 180.0 / PI) * 0.22 * spec.spinDirection) % 360.0)
+                                    .toFloat()
+                            val fillAlpha =
+                                if (spec.foreground) baseShapeAlpha * 1.05f
+                                else baseShapeAlpha * 0.75f
                             withTransform({
-                                translate(
-                                    center.x + sin(phase + i * 2f) * size.width * 0.05f,
-                                    center.y + cos(phase + i * 1.7f) * size.height * 0.025f,
-                                )
-                                rotate(sin(phase + i) * 14f, Offset.Zero)
+                                translate(spec.anchor.x + driftX, spec.anchor.y + driftY)
+                                rotate(rotDeg, Offset.Zero)
+                                scale(pulse, pulse, Offset.Zero)
                             }) {
-                                drawPath(path, shapeTint.copy(alpha = shapeAlpha))
+                                drawPath(
+                                    path = spec.path,
+                                    color = tint.copy(alpha = fillAlpha),
+                                )
                             }
                         }
                     }
+
+                    // Layer 5: Gentle bottom vignette so player controls & lyrics remain razor-legible
+                    drawRect(
+                        Brush.verticalGradient(
+                            colorStops =
+                                arrayOf(
+                                    0.00f to surface.copy(alpha = 0.08f),
+                                    0.58f to Color.Transparent,
+                                    0.86f to surface.copy(alpha = if (dark) 0.52f else 0.36f),
+                                    1.00f to surface.copy(alpha = if (dark) 0.78f else 0.58f),
+                                )
+                        )
+                    )
                 }
             }
         )
         content()
     }
 }
+
+private data class AmbientShapeSpec(
+    val path: Path,
+    val anchor: Offset,
+    val radius: Float,
+    val role: Int,
+    val foreground: Boolean,
+    val spinDirection: Float,
+    val speedMultiplier: Float,
+)

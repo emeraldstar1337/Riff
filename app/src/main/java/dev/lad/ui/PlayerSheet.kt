@@ -110,12 +110,12 @@ internal fun PlayerSheet(
                             contentAlignment = Alignment.Center,
                         ) {
                             Box(
-                                Modifier.size(36.dp, 4.dp)
+                                Modifier.size(32.dp, 4.dp)
                                     .background(
                                         MaterialTheme.colorScheme.onSurfaceVariant.copy(
                                             alpha = 0.4f
                                         ),
-                                        RoundedCornerShape(4.dp),
+                                        androidx.compose.foundation.shape.CircleShape,
                                     )
                             )
                         }

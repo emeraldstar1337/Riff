@@ -143,6 +143,60 @@ object LrcParser {
         }
     }
 
+    /**
+     * Returns real word timestamps when present (Enhanced LRC), or smoothly synthesized
+     * character-weighted word spans for line-synced LRC so every synced track renders a fluid
+     * word-by-word karaoke sweep.
+     */
+    fun sweepWords(line: LyricLine, endTimeMs: Long?): List<LyricWord> {
+        if (line.words.isNotEmpty()) return line.words
+        val text = line.text
+        if (text.isBlank()) return emptyList()
+        val spans = mutableListOf<IntRange>()
+        var i = 0
+        while (i < text.length) {
+            while (i < text.length && text[i].isWhitespace()) i++
+            if (i >= text.length) break
+            val start = i
+            while (i < text.length && !text[i].isWhitespace()) i++
+            spans += start until i
+        }
+        if (spans.isEmpty()) return emptyList()
+        val naturalCap = (text.length * 105L).coerceIn(1800L, 6200L)
+        val rawGap = endTimeMs?.let { (it - line.timeMs).coerceAtLeast(0L) }
+        val duration =
+            if (rawGap != null && rawGap > 0L)
+                minOf((rawGap * 0.90f).toLong().coerceAtLeast(320L), naturalCap)
+            else naturalCap
+        val weights =
+            spans.map { range ->
+                val token = text.substring(range.first, range.last + 1)
+                val lastChar = token.lastOrNull()
+                val pause =
+                    when (lastChar) {
+                        ',', ';', ':' -> 1.25f
+                        '.', '!', '?', '—', '…' -> 1.75f
+                        else -> 0f
+                    }
+                token.length.coerceAtLeast(1).toFloat() + 0.65f + pause
+            }
+        val totalWeight = weights.sum().coerceAtLeast(1f)
+        var cursor = 0f
+        return spans.mapIndexed { idx, range ->
+            val startMs = line.timeMs + (duration * (cursor / totalWeight)).toLong()
+            cursor += weights[idx]
+            val endMs =
+                if (idx == spans.lastIndex) line.timeMs + duration
+                else line.timeMs + (duration * (cursor / totalWeight)).toLong()
+            LyricWord(
+                timeMs = startMs,
+                start = range.first,
+                end = range.last + 1,
+                endTimeMs = endMs.coerceAtLeast(startMs + 40L),
+            )
+        }
+    }
+
     fun current(lines: List<LyricLine>, positionMs: Long): Int {
         var low = 0
         var high = lines.size

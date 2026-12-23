@@ -171,13 +171,13 @@ fun LyricsContent(
             val viewport = list.layoutInfo.viewportSize.height
             if (viewport <= 0) return@LaunchedEffect
             val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == current }
-            val anchor = (viewport * 0.30f).toInt()
+            val anchor = (viewport * 0.34f).toInt()
             val targetOffset = -(anchor - (item?.size ?: 0) / 2).coerceAtLeast(0)
             if (!animations) list.scrollToItem(current, targetOffset)
             else if (item != null)
                 list.animateScrollBy(
                     (item.offset + targetOffset).toFloat(),
-                    spring(dampingRatio = 0.88f, stiffness = 140f),
+                    spring(dampingRatio = 0.92f, stiffness = 155f),
                 )
             else list.animateScrollToItem(current, targetOffset)
         }
@@ -250,12 +250,17 @@ fun LyricsContent(
                 }
         }
     Column(modifier.testTag("player-lyrics").padding(horizontal = 8.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             Column(Modifier.weight(1f)) {
                 Text(
                     if (lines.isNotEmpty()) strings[R.string.synced_lyrics]
                     else strings[R.string.lyrics],
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary,
                 )
                 Text(
@@ -265,23 +270,44 @@ fun LyricsContent(
                 )
             }
             if (lines.isNotEmpty())
-                IconToggleButton(following, { following = it }) {
+                FilledTonalIconToggleButton(
+                    checked = following,
+                    onCheckedChange = { following = it },
+                    modifier = Modifier.size(40.dp),
+                    colors =
+                        IconButtonDefaults.filledTonalIconToggleButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f),
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        ),
+                ) {
                     Icon(
                         Icons.Default.MyLocation,
                         if (following) strings[R.string.stop_following_lyrics]
                         else strings[R.string.follow_lyrics],
+                        Modifier.size(20.dp),
                     )
                 }
-            TextButton(
-                { search = true },
-                shapes = androidx.compose.material3.ButtonDefaults.shapes(),
+            FilledTonalButton(
+                onClick = { search = true },
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.height(40.dp),
+                shapes = ButtonDefaults.shapes(),
             ) {
-                Text(strings[R.string.find])
+                Text(strings[R.string.find], style = MaterialTheme.typography.labelLarge)
             }
             var menu by remember { mutableStateOf(false) }
             Box {
-                IconButton({ menu = true }) {
-                    Icon(Icons.Default.EditNote, strings[R.string.lyrics_actions])
+                FilledTonalIconButton(
+                    onClick = { menu = true },
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        Icons.Default.EditNote,
+                        strings[R.string.lyrics_actions],
+                        Modifier.size(20.dp),
+                    )
                 }
                 if (menu)
                     ExpressiveActions(
@@ -393,6 +419,7 @@ fun LyricsContent(
                                     endTimeMs = lines.getOrNull(index + 1)?.timeMs,
                                     distance =
                                         if (current >= 0) kotlin.math.abs(index - current) else 0,
+                                    isPast = current >= 0 && index < current,
                                 )
                             }
                         }
@@ -639,7 +666,7 @@ internal fun lyricTextStyle(appearance: Settings) =
 internal fun Modifier.lyricEdges(): Modifier =
     graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
         .drawWithCache {
-            val edge = minOf(40.dp.toPx(), size.height / 4f)
+            val edge = minOf(56.dp.toPx(), size.height / 3.8f)
             val fraction = if (size.height > 0) edge / size.height else 0f
             val mask =
                 Brush.verticalGradient(

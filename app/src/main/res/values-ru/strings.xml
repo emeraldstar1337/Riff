@@ -617,4 +617,12 @@
     <string name="share_style_tinted">Обложка</string>
     <string name="share_style_dark">Тёмная</string>
     <string name="share_style_light">Светлая</string>
+    <string name="play_next">Воспроизвести следующим</string>
+    <string name="play_next_hint">Встанет в очередь сразу после текущего трека</string>
+    <string name="playing_next_snack">Следующий трек: %1$s</string>
+    <string name="playback_error_audio">Сбой аудиодекодера. Попробуйте включить трек снова.</string>
+    <string name="playback_error_file">Не удалось открыть аудиофайл.</string>
+    <string name="lyrics_mode_title">Подсветка текста</string>
+    <string name="lyrics_mode_words">По словам</string>
+    <string name="lyrics_mode_lines">По строчкам</string>
 </resources>

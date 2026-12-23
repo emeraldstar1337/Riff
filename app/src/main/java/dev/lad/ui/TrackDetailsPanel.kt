@@ -173,41 +173,53 @@ fun TrackDetailsPanel(track: Track, history: List<Listen>, vm: LadViewModel, onC
             Button(
                 { editing = true },
                 modifier = Modifier.fillMaxWidth(),
-                shapes = androidx.compose.material3.ButtonDefaults.shapes(),
+                shapes = ButtonDefaults.shapes(),
             ) {
-                Icon(Icons.Default.Edit, null)
+                Icon(Icons.Default.Edit, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
                 Text(strings[R.string.edit_tags])
             }
-            OutlinedButton(
-                {
-                    coverForAlbum = false
-                    coverPicker.launch(arrayOf("image/*"))
-                },
-                modifier = Modifier.fillMaxWidth(),
-                shapes = androidx.compose.material3.ButtonDefaults.shapes(),
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(strings[R.string.track_artwork])
-            }
-            OutlinedButton(
-                {
-                    coverForAlbum = true
-                    coverPicker.launch(arrayOf("image/*"))
-                },
-                modifier = Modifier.fillMaxWidth(),
-                shapes = androidx.compose.material3.ButtonDefaults.shapes(),
-            ) {
-                Text(strings[R.string.album_artwork])
+                FilledTonalButton(
+                    {
+                        coverForAlbum = false
+                        coverPicker.launch(arrayOf("image/*"))
+                    },
+                    modifier = Modifier.weight(1f),
+                    shapes = ButtonDefaults.shapes(),
+                ) {
+                    Icon(Icons.Default.Image, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(strings[R.string.track_artwork], maxLines = 1)
+                }
+                FilledTonalButton(
+                    {
+                        coverForAlbum = true
+                        coverPicker.launch(arrayOf("image/*"))
+                    },
+                    modifier = Modifier.weight(1f),
+                    shapes = ButtonDefaults.shapes(),
+                ) {
+                    Icon(Icons.Default.Album, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(strings[R.string.album_artwork], maxLines = 1)
+                }
             }
             val currentDetails = details
-            FilledTonalButton(
+            OutlinedButton(
                 { exporter.launch(currentDetails?.filename ?: "${editedTrack.title}.mp3") },
                 enabled =
                     !busy &&
                         currentDetails != null &&
                         !currentDetails.filename.endsWith(".opus", ignoreCase = true),
                 modifier = Modifier.fillMaxWidth(),
-                shapes = androidx.compose.material3.ButtonDefaults.shapes(),
+                shapes = ButtonDefaults.shapes(),
             ) {
+                Icon(Icons.Default.Download, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
                 Text(
                     if (busy) strings[R.string.writing_tags]
                     else strings[R.string.export_file_with_updated_tags]

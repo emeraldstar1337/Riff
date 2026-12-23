@@ -33,49 +33,66 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun RankingRow(rank: Ranking, index: Int, artistTracks: List<Track> = emptyList()) {
+fun RankingRow(
+    rank: Ranking,
+    index: Int,
+    artistTracks: List<Track> = emptyList(),
+    shape: Shape = LadShapes.card,
+) {
     val strings = rememberText()
     val isArtist = rank.detail == "Artist"
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    Surface(
+        shape = shape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Text(
-            "${index + 1}",
-            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
-            fontWeight = FontWeight.Black,
-            modifier = Modifier.width(24.dp),
-        )
-        if (isArtist) {
-            ArtistPortrait(
-                name = rank.name,
-                tracks = artistTracks,
-                modifier = Modifier.size(48.dp),
-                round = 12,
-                fallbackArtwork = rank.artwork.ifBlank { null },
-            )
-        } else {
-            Artwork(rank.artwork, rank.name, Modifier.size(48.dp), 12)
-        }
-        Column(Modifier.weight(1f)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             Text(
-                rank.name,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                fontWeight = FontWeight.SemiBold,
+                "${index + 1}",
+                style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.Black,
+                color =
+                    if (index == 0) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.width(24.dp),
             )
+            if (isArtist) {
+                ArtistPortrait(
+                    name = rank.name,
+                    tracks = artistTracks,
+                    modifier = Modifier.size(48.dp),
+                    round = 12,
+                    fallbackArtwork = rank.artwork.ifBlank { null },
+                )
+            } else {
+                Artwork(rank.artwork, rank.name, Modifier.size(48.dp), 12)
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    rank.name,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    strings.label(rank.detail),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Text(
-                strings.label(rank.detail),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodySmall,
+                strings.format(R.string.statistics_screens_min, rank.listenedMs / 60_000),
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold,
             )
         }
-        Text(
-            strings.format(R.string.statistics_screens_min, rank.listenedMs / 60_000),
-            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-        )
     }
 }
 
@@ -312,7 +329,7 @@ fun StatisticsScreen(
             )
         }
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 InfoTile(
                     strings[R.string.your_most_musical_day],
                     records.bestDay?.let { (day, listenedMs) ->
@@ -322,40 +339,55 @@ fun StatisticsScreen(
                             listenedMs / 60000,
                         )
                     } ?: strings[R.string.more_to_come],
+                    shape = segmentedItemShape(0, 3),
                 )
                 InfoTile(
                     strings[R.string.longest_session],
                     records.longestRunMs?.let {
                         strings.format(R.string.of_music, duration(it))
                     } ?: strings[R.string.start_listening_to_set_a_record],
+                    shape = segmentedItemShape(1, 3),
                 )
                 InfoTile(
                     strings[R.string.most_repeated],
                     records.mostPlayed?.let { (title, count) ->
                         strings.plural(R.plurals.statistics_screens_plays, count, title, count)
                     } ?: strings[R.string.more_to_come],
+                    shape = segmentedItemShape(2, 3),
                 )
             }
         }
         item { SectionTitle(strings[R.string.your_music_recaps]) }
         item {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                IconButton(onClick = { if (year > 1970) year-- }, enabled = year > 1970) {
-                    Icon(Icons.Default.ChevronLeft, strings[R.string.previous_year])
-                }
-                Text(
-                    year.toString(),
-                    style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
-                )
-                IconButton(
-                    onClick = { if (year < LocalDate.now().year) year++ },
-                    enabled = year < LocalDate.now().year,
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Icon(Icons.Default.ChevronRight, strings[R.string.next_year])
+                    FilledTonalIconButton(
+                        onClick = { if (year > 1970) year-- },
+                        enabled = year > 1970,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(Icons.Default.ChevronLeft, strings[R.string.previous_year])
+                    }
+                    Text(
+                        year.toString(),
+                        style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                    )
+                    FilledTonalIconButton(
+                        onClick = { if (year < LocalDate.now().year) year++ },
+                        enabled = year < LocalDate.now().year,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(Icons.Default.ChevronRight, strings[R.string.next_year])
+                    }
                 }
             }
         }
@@ -409,25 +441,43 @@ fun StatisticsScreen(
             }
         }
         if (stats.tracks.isNotEmpty()) {
+            val topTracks = stats.tracks.take(5)
             item { SectionTitle(strings[R.string.favourite_tracks]) }
-            itemsIndexed(stats.tracks.take(5), key = { i, r -> "t:${r.trackId ?: r.name}:$i" }) {
-                i,
-                r ->
-                RankingRow(r, i)
-            }
-            item { SectionTitle(strings[R.string.statistics_screens_artists]) }
-            itemsIndexed(stats.artists.take(5), key = { i, r -> "a:${r.name}:$i" }) { i, r ->
-                val artistTrackList =
-                    remember(r.name, tracks, mergeArtists) {
-                        tracksForArtist(r.name, tracks, mergeArtists)
+            item("top-tracks-group") {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    topTracks.forEachIndexed { i, r ->
+                        RankingRow(r, i, shape = segmentedItemShape(i, topTracks.size))
                     }
-                RankingRow(r, i, artistTrackList)
+                }
             }
+            val topArtists = stats.artists.take(5)
+            item { SectionTitle(strings[R.string.statistics_screens_artists]) }
+            item("top-artists-group") {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    topArtists.forEachIndexed { i, r ->
+                        val artistTrackList =
+                            remember(r.name, tracks, mergeArtists) {
+                                tracksForArtist(r.name, tracks, mergeArtists)
+                            }
+                        RankingRow(
+                            r,
+                            i,
+                            artistTrackList,
+                            shape = segmentedItemShape(i, topArtists.size),
+                        )
+                    }
+                }
+            }
+            val topAlbums = stats.albums.take(5)
             item {
                 SectionTitle(strings[R.string.most_played_album], stats.albums.firstOrNull()?.name)
             }
-            itemsIndexed(stats.albums.take(5), key = { i, r -> "album:${r.name}:$i" }) { i, r ->
-                RankingRow(r, i)
+            item("top-albums-group") {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    topAlbums.forEachIndexed { i, r ->
+                        RankingRow(r, i, shape = segmentedItemShape(i, topAlbums.size))
+                    }
+                }
             }
             item {
                 SectionTitle(
@@ -435,35 +485,56 @@ fun StatisticsScreen(
                     strings.format(R.string.most_often_around, stats.favoriteHour),
                 )
             }
-            item {
+            item("hours-card") {
                 val max = stats.hours.maxOrNull()?.coerceAtLeast(1) ?: 1
-                Row(
-                    Modifier.fillMaxWidth().height(82.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    verticalAlignment = Alignment.Bottom,
+                Surface(
+                    shape = LadShapes.artwork,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    stats.hours.forEachIndexed { idx, h ->
-                        Box(
-                            Modifier.weight(1f)
-                                .fillMaxHeight((h.toFloat() / max).coerceAtLeast(0.04f))
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(
-                                    if (idx == stats.favoriteHour)
-                                        MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.primaryContainer
+                    Column(
+                        Modifier.fillMaxWidth().padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().height(88.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            stats.hours.forEachIndexed { idx, h ->
+                                Box(
+                                    Modifier.weight(1f)
+                                        .fillMaxHeight((h.toFloat() / max).coerceAtLeast(0.06f))
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (idx == stats.favoriteHour)
+                                                MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.primaryContainer
+                                        )
                                 )
-                        )
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                "00:00",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                "12:00",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                "23:00",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
-                }
-            }
-            item {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("00:00", style = MaterialTheme.typography.labelSmall)
-                    Text("12:00", style = MaterialTheme.typography.labelSmall)
-                    Text("23:00", style = MaterialTheme.typography.labelSmall)
                 }
             }
             item {
@@ -476,6 +547,7 @@ fun StatisticsScreen(
                         bestMinutes,
                     ),
                     style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }

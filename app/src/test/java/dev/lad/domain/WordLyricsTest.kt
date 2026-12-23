@@ -70,4 +70,23 @@ class WordLyricsTest {
         val line = LrcParser.parse("[00:01.00]<00:01.00>🎵 <00:02.00>музыка").single()
         assertEquals("музыка", line.text.substring(line.words[1].start, line.words[1].end))
     }
+
+    @Test
+    fun sweepWordsSynthesizesSmoothWordSpansForLineSyncedLyrics() {
+        val line = LrcParser.parse("[00:10.00]Но всё будет так, как должно быть").single()
+        assertTrue(line.words.isEmpty())
+        val swept = LrcParser.sweepWords(line, 14_000L)
+        assertEquals(7, swept.size)
+        assertEquals("Но", line.text.substring(swept.first().start, swept.first().end))
+        assertEquals("быть", line.text.substring(swept.last().start, swept.last().end))
+        assertEquals(10_000L, swept.first().timeMs)
+        assertTrue(swept.last().endTimeMs!! <= 14_000L)
+        assertTrue(swept.zipWithNext().all { (a, b) -> a.timeMs < b.timeMs && a.endTimeMs!! <= b.timeMs + 40L })
+    }
+
+    @Test
+    fun sweepWordsPreservesEnhancedLrcWordTimestamps() {
+        val line = LrcParser.parse("[00:10.00]<00:10.00>Один <00:10.50>два").single()
+        assertEquals(line.words, LrcParser.sweepWords(line, 15_000L))
+    }
 }

@@ -99,6 +99,8 @@ class PlaybackService : MediaSessionService() {
     private var syncing = false
     private var error: String? = null
     private var failures = 0
+    private var offloadBlocked = false
+    private var recoveredTrackId: Long? = null
     private var previousTick = SystemClock.elapsedRealtime()
     private var wasPlaying = false
     private val journal = QueueHistory()
@@ -454,6 +456,10 @@ class PlaybackService : MediaSessionService() {
         lateinit var directSink: BitPerfectAudioSink
         val renderers =
             object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
+                init {
+                    setEnableDecoderFallback(true)
+                }
+
                 override fun buildAudioSink(
                     context: android.content.Context,
                     enableFloatOutput: Boolean,
@@ -509,8 +515,16 @@ class PlaybackService : MediaSessionService() {
                                 eventHandler,
                                 eventListener,
                                 audioSink,
-                                if (android.os.Build.VERSION.SDK_INT >= 35 && !settings.bitPerfect)
-                                    androidx.media3.exoplayer.mediacodec.LoudnessCodecController()
+                                if (
+                                    android.os.Build.VERSION.SDK_INT >= 35 &&
+                                        !settings.bitPerfect &&
+                                        !offloadBlocked
+                                )
+                                    attempt {
+                                            androidx.media3.exoplayer.mediacodec
+                                                .LoudnessCodecController()
+                                        }
+                                        .getOrNull()
                                 else null,
                             ) {
                             override fun onInputFormatChanged(
@@ -587,6 +601,7 @@ class PlaybackService : MediaSessionService() {
                     }
                     cancelFade()
                     flushListen()
+                    recoveredTrackId = null
                     slot.gainTag = null
                     slot.peakTag = null
                     slot.gain.gain = 1f
@@ -643,7 +658,25 @@ class PlaybackService : MediaSessionService() {
                 override fun onPlayerError(e: PlaybackException) {
                     if (!::active.isInitialized || slot !== active) return
                     cancelFade()
-                    error = strings.format(R.string.could_not_open_the_track, e.errorCodeName)
+                    val currentId = queue.state.current?.trackId
+                    val recoverable = isRecoverableAudioError(e.errorCode)
+                    if (recoverable && currentId != null && recoveredTrackId != currentId) {
+                        recoveredTrackId = currentId
+                        offloadBlocked = true
+                        error = null
+                        val resumePos =
+                            player.currentPosition.coerceAtLeast(queue.state.playbackMs)
+                        val shouldPlay = player.playWhenReady
+                        android.util.Log.w(
+                            "RiffPlayback",
+                            "Recovering from ${e.errorCodeName} on track $currentId at ${resumePos}ms",
+                            e,
+                        )
+                        restartAudioOutput(resumePos, shouldPlay)
+                        return
+                    }
+                    recoveredTrackId = null
+                    error = friendlyPlaybackError(e)
                     publish()
                     failures++
                     if (failures < minOf(queue.state.source.size, 10) && p.hasNextMediaItem()) {
@@ -654,7 +687,10 @@ class PlaybackService : MediaSessionService() {
 
                 override fun onPlaybackStateChanged(state: Int) {
                     if (::active.isInitialized && slot === active) {
-                        if (state == Player.STATE_READY && error == null) failures = 0
+                        if (state == Player.STATE_READY && error == null) {
+                            failures = 0
+                            recoveredTrackId = null
+                        }
                         publish()
                     }
                 }
@@ -665,9 +701,14 @@ class PlaybackService : MediaSessionService() {
 
     private suspend fun handle(args: Bundle) {
         val action = args.getString("action")
-        if (action !in listOf("sleep", "clearStats", "sound", "toggle")) cancelFade()
+        if (action == "clearError") {
+            error = null
+            publish()
+            return
+        }
+        if (action !in listOf("sleep", "clearStats", "sound", "toggle", "enqueueNext")) cancelFade()
         alignQueueWithPlayer()
-        if (action in listOf("start", "insert", "shuffle", "repeat", "remove", "move")) {
+        if (action in listOf("start", "insert", "enqueueNext", "shuffle", "repeat", "remove", "move")) {
             if (action == "remove")
                 require(
                     args.getInt("index") > queue.state.index &&
@@ -688,6 +729,7 @@ class PlaybackService : MediaSessionService() {
                     "shuffle" -> strings[R.string.shuffle]
                     "repeat" -> strings[R.string.repeat_mode]
                     "insert" -> strings[R.string.manual_selection]
+                    "enqueueNext" -> strings[R.string.play_next]
                     else -> strings[R.string.new_queue]
                 },
                 queue.state,
@@ -836,6 +878,25 @@ class PlaybackService : MediaSessionService() {
                     rebuild(true)
                     player.play()
                     beginListen()
+                }
+            }
+            "enqueueNext" -> {
+                val id = args.getLong("id")
+                app.music.dao
+                    .track(id)
+                    ?.takeIf { it.available && eligible(it, settings) }
+                    ?.let { tracks = tracks + (id to it) }
+                    ?: error(strings[R.string.track_unavailable])
+                val wasEmpty = queue.state.current == null
+                queue.enqueueNext(id)
+                if (wasEmpty) {
+                    error = null
+                    failures = 0
+                    rebuild(true)
+                    beginListen()
+                } else {
+                    cancelFade()
+                    reorderQueue()
                 }
             }
             "shuffle" -> {
@@ -995,12 +1056,13 @@ class PlaybackService : MediaSessionService() {
         spare?.gain?.meterEnabled = false
         val offload =
             !settings.bitPerfect &&
+                !offloadBlocked &&
                 PlaybackPowerPolicy.offload(
                     active.gain.dsp.profile,
                     settings.replayGain,
                     effectiveFade,
                     effectiveSpeed,
-                    meter,
+                    settings.visualizer,
                 )
         val preferences =
             TrackSelectionParameters.AudioOffloadPreferences.Builder()
@@ -1095,10 +1157,47 @@ class PlaybackService : MediaSessionService() {
         extendQueue()
     }
 
-    private fun restartAudioOutput() {
+    private fun isRecoverableAudioError(code: Int): Boolean =
+        code in
+            setOf(
+                PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+                PlaybackException.ERROR_CODE_DECODING_FAILED,
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED,
+                PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+                PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED,
+                PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED,
+                PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED,
+            )
+
+    private fun friendlyPlaybackError(e: PlaybackException): String =
+        when (e.errorCode) {
+            PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+            PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
+            PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> strings[R.string.playback_error_file]
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED ->
+                strings[R.string.playback_error_audio]
+            else -> strings.format(R.string.could_not_open_the_track, e.errorCodeName)
+        }
+
+    private fun restartAudioOutput(
+        resumePosition: Long = player.currentPosition,
+        shouldPlay: Boolean = player.playWhenReady,
+    ) {
         if (queue.state.current?.trackId !in tracks) return
-        val position = player.currentPosition
-        val play = player.playWhenReady
+        val position = resumePosition.coerceAtLeast(0L)
         cancelFade()
         tick()
         val old = active
@@ -1106,7 +1205,14 @@ class PlaybackService : MediaSessionService() {
         session.setPlayer(player)
         releaseSlot(old)
         applyAudioPolicy()
-        rebuild(play, position)
+        rebuild(shouldPlay, position)
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (!::active.isInitialized || (!player.playWhenReady && !player.isPlaying)) {
+            save()
+            stopSelf()
+        }
     }
 
     private fun attachAudioTrack(slot: Slot, audioTrack: android.media.AudioTrack) {

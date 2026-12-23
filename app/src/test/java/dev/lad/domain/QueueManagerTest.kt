@@ -110,6 +110,29 @@ class QueueManagerTest {
         q.toggleShuffle(true)
         assertEquals(current, q.state.current)
     }
+
+    @Test
+    fun enqueueNextInsertsRightAfterCurrentWithoutInterruptingPlayback() {
+        val q = QueueManager()
+        q.start(listOf(1, 2, 3, 4), 1, false)
+        q.savePosition(42_000)
+        val at = q.enqueueNext(4)
+        assertEquals(1, at)
+        assertEquals(1L, q.state.current!!.trackId)
+        assertEquals(42_000L, q.state.playbackMs)
+        assertEquals(listOf(1L, 4L, 2L, 3L), q.state.entries.map { it.trackId })
+        assertTrue(q.state.entries[1].manual)
+        assertEquals(4L, q.next())
+        assertEquals(2L, q.next())
+    }
+
+    @Test
+    fun enqueueNextStartsPlaybackWhenQueueIsEmpty() {
+        val q = QueueManager()
+        val at = q.enqueueNext(77)
+        assertEquals(0, at)
+        assertEquals(77L, q.state.current!!.trackId)
+    }
 }
 
 class ListeningSessionTest {

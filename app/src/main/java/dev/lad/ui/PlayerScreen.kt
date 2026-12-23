@@ -10,6 +10,7 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.selection.selectable
@@ -24,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
@@ -35,6 +37,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -55,6 +58,8 @@ import dev.lad.i18n.rememberText
 import dev.lad.playback.PlaybackState
 import dev.lad.preferHighestRefreshRate
 import kotlin.math.abs
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @Composable
@@ -72,13 +77,28 @@ fun MiniPlayer(
     val base = MaterialTheme.colorScheme
     val palette = remember(seed, base) { seed?.let { coverScheme(it, base) } ?: base }
     val slim = settings.miniStyle == "slim"
+    val miniPlayCorner by
+        animateDpAsState(
+            if (state.playing) 14.dp else 24.dp,
+            LadMotion.fastSpatial(settings.animations),
+            label = "mini play corner",
+        )
+    val miniSurface by
+        animateColorAsState(
+            lerp(base.surfaceContainerHigh, palette.primaryContainer, 0.24f),
+            LadMotion.defaultEffects(settings.animations),
+            label = "mini surface",
+        )
+    val playInteraction = remember { MutableInteractionSource() }
+    val nextInteraction = remember { MutableInteractionSource() }
     Surface(
-        Modifier.fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-            .testTag("mini-player")
-            .clickable(onClick = onOpen),
+        onClick = onOpen,
+        modifier =
+            Modifier.fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .testTag("mini-player"),
         shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = miniSurface,
     ) {
         Column(Modifier.padding(horizontal = 12.dp)) {
             Row(
@@ -93,7 +113,7 @@ fun MiniPlayer(
                         label = "mini cover",
                     ) { uri ->
                         // Concentric nested radius: 28dp outer - 12dp padding = 16dp
-                        Artwork(uri, track.title, Modifier.size(44.dp), 16)
+                        Artwork(uri, track.title, Modifier.size(46.dp), 16)
                     }
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -101,6 +121,7 @@ fun MiniPlayer(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
                     )
                     Text(
                         strings.metadata(track.artist),
@@ -112,8 +133,11 @@ fun MiniPlayer(
                     if (settings.miniStyle == "expanded") MiniTime(state, palette, vm)
                 }
                 FilledIconButton(
-                    onToggle,
-                    Modifier.size(48.dp),
+                    onClick = onToggle,
+                    modifier =
+                        Modifier.size(46.dp).expressivePress(playInteraction, 0.92f),
+                    shape = RoundedCornerShape(miniPlayCorner),
+                    interactionSource = playInteraction,
                     colors =
                         IconButtonDefaults.filledIconButtonColors(
                             containerColor = palette.primary,
@@ -122,7 +146,7 @@ fun MiniPlayer(
                 ) {
                     if (state.loading)
                         LoadingIndicator(
-                            Modifier.size(26.dp),
+                            Modifier.size(24.dp),
                             color = palette.onPrimary,
                         )
                     else
@@ -132,7 +156,18 @@ fun MiniPlayer(
                             else strings[R.string.library_screens_play],
                         )
                 }
-                IconButton(onNext, Modifier.size(48.dp)) {
+                FilledTonalIconButton(
+                    onClick = onNext,
+                    modifier =
+                        Modifier.size(44.dp).expressivePress(nextInteraction, 0.92f),
+                    shape = CircleShape,
+                    interactionSource = nextInteraction,
+                    colors =
+                        IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = palette.secondaryContainer,
+                            contentColor = palette.onSecondaryContainer,
+                        ),
+                ) {
                     Icon(Icons.Default.SkipNext, strings[R.string.next])
                 }
             }
@@ -245,9 +280,9 @@ internal fun PlayerTabs(lyrics: Boolean, onChange: (Boolean) -> Unit) {
         )
     Surface(
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.78f),
         modifier =
-            Modifier.widthIn(max = 280.dp).fillMaxWidth().height(48.dp).testTag("player-tabs"),
+            Modifier.widthIn(max = 280.dp).fillMaxWidth().height(46.dp).testTag("player-tabs"),
     ) {
         BoxWithConstraints(Modifier.fillMaxSize().padding(4.dp)) {
             val halfWidth = (maxWidth - 4.dp) / 2
@@ -287,12 +322,13 @@ internal fun PlayerTabs(lyrics: Boolean, onChange: (Boolean) -> Unit) {
                             Icon(
                                 if (value) Icons.AutoMirrored.Filled.Notes else Icons.Default.Album,
                                 null,
-                                Modifier.size(16.dp),
+                                Modifier.size(18.dp),
                             )
                             Text(
                                 if (value) strings[R.string.player_screen_lyrics]
                                 else strings[R.string.player_screen_artwork],
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             )
                         }
                     }
@@ -424,13 +460,7 @@ fun FullPlayer(
     LaunchedEffect(Unit) {
         reveal.animateTo(1f, LadMotion.defaultSpatial(settings.animations))
     }
-    // M3 Expressive spatial spring shape morph for primary play/pause button and cover silhouette
-    val playCorner by
-        animateDpAsState(
-            if (state.playing) 20.dp else 38.dp,
-            LadMotion.fastSpatial(settings.animations),
-            label = "play shape",
-        )
+    // M3 Expressive spatial spring shape morph for cover silhouette
     val coverMorphFraction by
         animateFloatAsState(
             if (state.playing) 1f else 0f,
@@ -451,7 +481,6 @@ fun FullPlayer(
             if (settings.animations) spring(dampingRatio = 0.64f, stiffness = 240f) else snap(),
             label = "cover morph twist",
         )
-    val playInteraction = remember { MutableInteractionSource() }
     val favScale = remember { Animatable(1f) }
     LaunchedEffect(track.id, track.favorite) {
         if (settings.animations && track.favorite) {
@@ -851,228 +880,26 @@ fun FullPlayer(
                                     }
                                 }
                                 FullPlayerTimeline(track, state, vm)
-                                Surface(
-                                    shape = LadShapes.hero,
-                                    color = scheme.surfaceContainer.copy(alpha = 0.88f),
-                                ) {
-                                    val prevInteraction = remember { MutableInteractionSource() }
-                                    val nextInteraction = remember { MutableInteractionSource() }
-                                    Row(
-                                        Modifier.fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 12.dp),
-                                        horizontalArrangement = Arrangement.SpaceEvenly,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        FilledIconToggleButton(
-                                            checked = state.queue.shuffle,
-                                            onCheckedChange = { vm.playback.shuffle(it) },
-                                            modifier = Modifier.size(46.dp),
-                                            shape =
-                                                if (state.queue.shuffle) RoundedCornerShape(14.dp)
-                                                else CircleShape,
-                                            colors =
-                                                IconButtonDefaults.filledIconToggleButtonColors(
-                                                    containerColor = Color.Transparent,
-                                                    contentColor = scheme.onSurfaceVariant,
-                                                    checkedContainerColor = scheme.tertiaryContainer,
-                                                    checkedContentColor = scheme.tertiary,
-                                                ),
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Shuffle,
-                                                strings[R.string.library_screens_shuffle],
-                                            )
-                                        }
-                                        FilledTonalIconButton(
-                                            onClick = { vm.playback.previous() },
-                                            modifier =
-                                                Modifier.size(54.dp)
-                                                    .expressivePress(prevInteraction, 0.92f),
-                                            shape = CircleShape,
-                                            interactionSource = prevInteraction,
-                                            colors =
-                                                IconButtonDefaults.filledTonalIconButtonColors(
-                                                    containerColor = scheme.secondaryContainer,
-                                                    contentColor = scheme.onSecondaryContainer,
-                                                ),
-                                        ) {
-                                            Icon(
-                                                Icons.Default.SkipPrevious,
-                                                strings[R.string.previous],
-                                                Modifier.size(28.dp),
-                                            )
-                                        }
-                                        FilledIconButton(
-                                            onClick = { vm.playback.toggle() },
-                                            modifier =
-                                                Modifier.size(mainButton)
-                                                    .expressivePress(playInteraction, 0.94f),
-                                            shape = RoundedCornerShape(playCorner),
-                                            interactionSource = playInteraction,
-                                        ) {
-                                            if (state.loading)
-                                                LoadingIndicator(
-                                                    Modifier.size(34.dp),
-                                                    color = scheme.onPrimary,
-                                                )
-                                            else
-                                                Crossfade(
-                                                    state.playing,
-                                                    animationSpec =
-                                                        LadMotion.fastEffects(settings.animations),
-                                                    label = "play state",
-                                                ) { playing ->
-                                                    Icon(
-                                                        if (playing) Icons.Default.Pause
-                                                        else Icons.Default.PlayArrow,
-                                                        if (playing) strings[R.string.pause]
-                                                        else strings[R.string.library_screens_play],
-                                                        Modifier.size(36.dp),
-                                                    )
-                                                }
-                                        }
-                                        FilledTonalIconButton(
-                                            onClick = { vm.playback.next() },
-                                            modifier =
-                                                Modifier.size(54.dp)
-                                                    .expressivePress(nextInteraction, 0.92f),
-                                            shape = CircleShape,
-                                            interactionSource = nextInteraction,
-                                            colors =
-                                                IconButtonDefaults.filledTonalIconButtonColors(
-                                                    containerColor = scheme.secondaryContainer,
-                                                    contentColor = scheme.onSecondaryContainer,
-                                                ),
-                                        ) {
-                                            Icon(
-                                                Icons.Default.SkipNext,
-                                                strings[R.string.next],
-                                                Modifier.size(28.dp),
-                                            )
-                                        }
-                                        val repeatActive = state.queue.repeat != RepeatMode.OFF
-                                        FilledIconToggleButton(
-                                            checked = repeatActive,
-                                            onCheckedChange = { vm.playback.repeat() },
-                                            modifier = Modifier.size(46.dp),
-                                            shape =
-                                                if (repeatActive) RoundedCornerShape(14.dp)
-                                                else CircleShape,
-                                            colors =
-                                                IconButtonDefaults.filledIconToggleButtonColors(
-                                                    containerColor = Color.Transparent,
-                                                    contentColor = scheme.onSurfaceVariant,
-                                                    checkedContainerColor = scheme.tertiaryContainer,
-                                                    checkedContentColor = scheme.tertiary,
-                                                ),
-                                        ) {
-                                            Icon(
-                                                if (state.queue.repeat == RepeatMode.ONE)
-                                                    Icons.Default.RepeatOne
-                                                else Icons.Default.Repeat,
-                                                strings.format(
-                                                    R.string.repeat,
-                                                    strings[
-                                                        when (state.queue.repeat) {
-                                                            RepeatMode.OFF -> R.string.off
-                                                            RepeatMode.ONE -> R.string.repeat_one
-                                                            RepeatMode.QUEUE -> R.string.queue
-                                                        }],
-                                                ),
-                                            )
-                                        }
-                                    }
-                                }
-                                Column(Modifier.fillMaxWidth()) {
-                                    Row(
-                                        Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        if (!compactFooter)
-                                            IconButton({
-                                                vm.playback.seek(
-                                                    (livePositionMs(vm.playback.state.value) - 10000)
-                                                        .coerceAtLeast(0)
-                                                )
-                                            }) {
-                                                Icon(
-                                                    Icons.Default.Replay10,
-                                                    strings[R.string.back_10_seconds],
-                                                )
-                                            }
-                                        TextButton(
-                                            { vm.audioOpen.value = true },
-                                            modifier = Modifier.weight(1f),
-                                            shapes =
-                                                androidx.compose.material3.ButtonDefaults.shapes(),
-                                        ) {
-                                            Text(strings[R.string.sound])
-                                        }
-                                        TextButton(
-                                            { queueOpen = true },
-                                            modifier = Modifier.weight(1f),
-                                            shapes =
-                                                androidx.compose.material3.ButtonDefaults.shapes(),
-                                        ) {
-                                            Column(
-                                                horizontalAlignment = Alignment.CenterHorizontally
-                                            ) {
-                                                Text(strings[R.string.queue])
-                                                Text(
-                                                    "${state.queue.position} / ${state.queue.size}",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                )
-                                            }
-                                        }
-                                        if (!compactFooter)
-                                            IconButton({
-                                                val maxMs =
-                                                    state.durationMs.takeIf { it > 0 }
-                                                        ?: Long.MAX_VALUE
-                                                vm.playback.seek(
-                                                    (livePositionMs(vm.playback.state.value) + 10000)
-                                                        .coerceAtMost(maxMs)
-                                                )
-                                            }) {
-                                                Icon(
-                                                    Icons.Default.Forward10,
-                                                    strings[R.string.forward_10_seconds],
-                                                )
-                                            }
-                                    }
-                                    if (compactFooter)
-                                        Row(
-                                            Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceEvenly,
-                                        ) {
-                                            IconButton({
-                                                vm.playback.seek(
-                                                    (livePositionMs(vm.playback.state.value) - 10000)
-                                                        .coerceAtLeast(0)
-                                                )
-                                            }) {
-                                                Icon(
-                                                    Icons.Default.Replay10,
-                                                    strings[R.string.back_10_seconds],
-                                                )
-                                            }
-                                            IconButton({
-                                                val maxMs =
-                                                    state.durationMs.takeIf { it > 0 }
-                                                        ?: Long.MAX_VALUE
-                                                vm.playback.seek(
-                                                    (livePositionMs(vm.playback.state.value) + 10000)
-                                                        .coerceAtMost(maxMs)
-                                                )
-                                            }) {
-                                                Icon(
-                                                    Icons.Default.Forward10,
-                                                    strings[R.string.forward_10_seconds],
-                                                )
-                                            }
-                                        }
-                                }
+                                ExpressivePlayerControls(
+                                    playing = state.playing,
+                                    loading = state.loading,
+                                    shuffle = state.queue.shuffle,
+                                    repeat = state.queue.repeat,
+                                    lyricsTab = lyricsTab,
+                                    queuePosition = state.queue.position,
+                                    queueSize = state.queue.size,
+                                    compactFooter = compactFooter,
+                                    mainButtonHeight = mainButton,
+                                    animations = settings.animations,
+                                    onShuffle = { vm.playback.shuffle(it) },
+                                    onPrevious = { vm.playback.previous() },
+                                    onTogglePlay = { vm.playback.toggle() },
+                                    onNext = { vm.playback.next() },
+                                    onRepeat = { vm.playback.repeat() },
+                                    onOpenSound = { vm.audioOpen.value = true },
+                                    onToggleLyrics = { lyricsTab = it },
+                                    onOpenQueue = { queueOpen = true },
+                                )
                                 if (state.sleepUntil > 0)
                                     SleepChip(state.sleepUntil) { sleepOpen = true }
                             }
@@ -1141,6 +968,400 @@ fun FullPlayer(
                             }
                         },
                     )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MorphingPlayPauseIcon(
+    playing: Boolean,
+    color: Color,
+    animations: Boolean,
+    modifier: Modifier = Modifier.size(30.dp),
+) {
+    // 0f = Play triangle (▶), 1f = Two parallel vertical Pause bars (||)
+    val morph by
+        animateFloatAsState(
+            targetValue = if (playing) 1f else 0f,
+            animationSpec =
+                if (animations) spring(dampingRatio = 0.72f, stiffness = 420f) else snap(),
+            label = "play pause vector morph",
+        )
+    val path1 = remember { Path() }
+    val path2 = remember { Path() }
+    Canvas(modifier) {
+        val t = morph.coerceIn(0f, 1f)
+        val w = size.width
+        val h = size.height
+        val cx = w / 2f
+        val cy = h / 2f
+        val cornerPx = (w * 0.085f).coerceAtLeast(2f)
+        val paint =
+            Paint().apply {
+                this.color = color
+                isAntiAlias = true
+                pathEffect = PathEffect.cornerPathEffect(cornerPx)
+            }
+
+        fun lerpF(a: Float, b: Float) = a + (b - a) * t
+
+        // Two half-polygons that meet seamlessly into a Play triangle at t = 0
+        // and split smoothly with a 90° pivot into two rounded Pause bars at t = 1.
+        // Local coordinates normalized in [-0.5, 0.5] around center.
+        val playShiftX = 0.055f
+        val triLeft = -0.34f + playShiftX
+        val triRight = 0.42f + playShiftX
+        val triTop = -0.40f
+        val triBottom = 0.40f
+        val triMidX = (triLeft + triRight) * 0.5f
+
+        // At t = 1 (rotated 90° clockwise): two horizontal bars in local space become vertical Pause bars!
+        val barLeft = -0.34f
+        val barRight = 0.34f
+        val topBarTop = -0.32f
+        val topBarBottom = -0.10f
+        val botBarTop = 0.10f
+        val botBarBottom = 0.32f
+
+        // Half 1 & Half 2 meet seamlessly as a single solid rounded triangle at t ~ 0
+        // and split smoothly with a 90° pivot into two rounded Pause bars at t = 1.
+        drawContext.canvas.save()
+        drawContext.canvas.translate(cx, cy)
+        drawContext.canvas.rotate(90f * t)
+        drawContext.canvas.translate(-cx, -cy)
+        if (t < 0.02f) {
+            path1.reset()
+            path1.moveTo(triLeft * w + cx, triTop * h + cy)
+            path1.lineTo(triRight * w + cx, cy)
+            path1.lineTo(triLeft * w + cx, triBottom * h + cy)
+            path1.close()
+            drawContext.canvas.drawPath(path1, paint)
+        } else {
+            val a1x = lerpF(triLeft, barLeft) * w + cx
+            val a1y = lerpF(triTop, topBarTop) * h + cy
+            val a2x = lerpF(triRight, barRight) * w + cx
+            val a2y = lerpF(0f, topBarTop) * h + cy
+            val a3x = lerpF(triMidX, barRight) * w + cx
+            val a3y = lerpF(0f, topBarBottom) * h + cy
+            val a4x = lerpF(triLeft, barLeft) * w + cx
+            val a4y = lerpF(0f, topBarBottom) * h + cy
+
+            val b1x = lerpF(triLeft, barLeft) * w + cx
+            val b1y = lerpF(0f, botBarTop) * h + cy
+            val b2x = lerpF(triMidX, barRight) * w + cx
+            val b2y = lerpF(0f, botBarTop) * h + cy
+            val b3x = lerpF(triRight, barRight) * w + cx
+            val b3y = lerpF(0f, botBarBottom) * h + cy
+            val b4x = lerpF(triLeft, barLeft) * w + cx
+            val b4y = lerpF(triBottom, botBarBottom) * h + cy
+
+            path1.reset()
+            path1.moveTo(a1x, a1y)
+            path1.lineTo(a2x, a2y)
+            path1.lineTo(a3x, a3y)
+            path1.lineTo(a4x, a4y)
+            path1.close()
+
+            path2.reset()
+            path2.moveTo(b1x, b1y)
+            path2.lineTo(b2x, b2y)
+            path2.lineTo(b3x, b3y)
+            path2.lineTo(b4x, b4y)
+            path2.close()
+
+            drawContext.canvas.drawPath(path1, paint)
+            drawContext.canvas.drawPath(path2, paint)
+        }
+        drawContext.canvas.restore()
+    }
+}
+
+@Composable
+internal fun ExpressivePlayerControls(
+    playing: Boolean,
+    loading: Boolean,
+    shuffle: Boolean,
+    repeat: RepeatMode,
+    lyricsTab: Boolean,
+    queuePosition: Int,
+    queueSize: Int,
+    compactFooter: Boolean,
+    mainButtonHeight: androidx.compose.ui.unit.Dp,
+    animations: Boolean,
+    onShuffle: (Boolean) -> Unit,
+    onPrevious: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    onRepeat: () -> Unit,
+    onOpenSound: () -> Unit,
+    onToggleLyrics: (Boolean) -> Unit,
+    onOpenQueue: () -> Unit,
+) {
+    val strings = rememberText()
+    val scheme = MaterialTheme.colorScheme
+    val prevInteraction = remember { MutableInteractionSource() }
+    val playInteraction = remember { MutableInteractionSource() }
+    val nextInteraction = remember { MutableInteractionSource() }
+    val prevPressed by prevInteraction.collectIsPressedAsState()
+    val playPressed by playInteraction.collectIsPressedAsState()
+    val nextPressed by nextInteraction.collectIsPressedAsState()
+
+    val heroHeight = mainButtonHeight.coerceAtMost(72.dp)
+    // M3 Expressive Hero Play/Pause: wide rounded squircle (Playing) <-> perfect circle (Paused)
+    val playWidth by
+        animateDpAsState(
+            targetValue =
+                when {
+                    playPressed && animations -> heroHeight + 20.dp
+                    playing -> heroHeight + 18.dp
+                    else -> heroHeight
+                },
+            animationSpec = LadMotion.fastSpatial(animations),
+            label = "play width",
+        )
+    val playRadius by
+        animateDpAsState(
+            targetValue =
+                when {
+                    playPressed && animations -> 16.dp
+                    playing -> 22.dp
+                    else -> heroHeight / 2
+                },
+            animationSpec = LadMotion.fastSpatial(animations),
+            label = "play radius",
+        )
+    val prevRadius by
+        animateDpAsState(
+            targetValue = if (prevPressed && animations) 16.dp else 28.dp,
+            animationSpec = LadMotion.fastSpatial(animations),
+            label = "prev radius",
+        )
+    val nextRadius by
+        animateDpAsState(
+            targetValue = if (nextPressed && animations) 16.dp else 28.dp,
+            animationSpec = LadMotion.fastSpatial(animations),
+            label = "next radius",
+        )
+    val repeatActive = repeat != RepeatMode.OFF
+    val lyricsRadius by
+        animateDpAsState(
+            targetValue = if (lyricsTab) 22.dp else 14.dp,
+            animationSpec = LadMotion.fastSpatial(animations),
+            label = "lyrics pill radius",
+        )
+    val skipContainer = lerp(scheme.secondaryContainer, scheme.primaryContainer, 0.55f)
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        // Row 1: Outer frameless Shuffle/Repeat + tight expressive 3-button hero cluster
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                IconToggleButton(
+                    checked = shuffle,
+                    onCheckedChange = onShuffle,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        Icons.Default.Shuffle,
+                        strings[R.string.library_screens_shuffle],
+                        tint = if (shuffle) scheme.primary else scheme.onSurfaceVariant,
+                    )
+                }
+                if (shuffle) {
+                    Box(
+                        Modifier.align(Alignment.BottomCenter)
+                            .padding(bottom = 4.dp)
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(scheme.primary)
+                    )
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilledTonalIconButton(
+                    onClick = onPrevious,
+                    modifier = Modifier.size(56.dp).expressivePress(prevInteraction, 0.92f),
+                    shape = RoundedCornerShape(prevRadius),
+                    interactionSource = prevInteraction,
+                    colors =
+                        IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = skipContainer,
+                            contentColor = scheme.onPrimaryContainer,
+                        ),
+                ) {
+                    Icon(
+                        Icons.Default.SkipPrevious,
+                        strings[R.string.previous],
+                        Modifier.size(26.dp),
+                    )
+                }
+                FilledIconButton(
+                    onClick = onTogglePlay,
+                    modifier =
+                        Modifier.size(width = playWidth, height = heroHeight)
+                            .expressivePress(playInteraction, 0.95f),
+                    shape = RoundedCornerShape(playRadius),
+                    interactionSource = playInteraction,
+                    colors =
+                        IconButtonDefaults.filledIconButtonColors(
+                            containerColor = scheme.primary,
+                            contentColor = scheme.onPrimary,
+                        ),
+                ) {
+                    if (loading) LoadingIndicator(Modifier.size(32.dp), color = scheme.onPrimary)
+                    else
+                        MorphingPlayPauseIcon(
+                            playing = playing,
+                            color = scheme.onPrimary,
+                            animations = animations,
+                            modifier = Modifier.size(30.dp),
+                        )
+                }
+                FilledTonalIconButton(
+                    onClick = onNext,
+                    modifier = Modifier.size(56.dp).expressivePress(nextInteraction, 0.92f),
+                    shape = RoundedCornerShape(nextRadius),
+                    interactionSource = nextInteraction,
+                    colors =
+                        IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = skipContainer,
+                            contentColor = scheme.onPrimaryContainer,
+                        ),
+                ) {
+                    Icon(Icons.Default.SkipNext, strings[R.string.next], Modifier.size(26.dp))
+                }
+            }
+
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                IconToggleButton(
+                    checked = repeatActive,
+                    onCheckedChange = { onRepeat() },
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        if (repeat == RepeatMode.ONE) Icons.Default.RepeatOne
+                        else Icons.Default.Repeat,
+                        strings.format(
+                            R.string.repeat,
+                            strings[
+                                when (repeat) {
+                                    RepeatMode.OFF -> R.string.off
+                                    RepeatMode.ONE -> R.string.repeat_one
+                                    RepeatMode.QUEUE -> R.string.queue
+                                }],
+                        ),
+                        tint = if (repeatActive) scheme.primary else scheme.onSurfaceVariant,
+                    )
+                }
+                if (repeatActive) {
+                    Box(
+                        Modifier.align(Alignment.BottomCenter)
+                            .padding(bottom = 4.dp)
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(scheme.primary)
+                    )
+                }
+            }
+        }
+
+        // Row 2: M3 Expressive shape-tension footer — Outlined Sound pill (left) +
+        // Connected Pill/Squircle pair for Lyrics Quote & Queue (right)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedButton(
+                onClick = onOpenSound,
+                modifier = Modifier.height(42.dp),
+                border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.72f)),
+                contentPadding =
+                    PaddingValues(
+                        horizontal = if (compactFooter) 12.dp else 16.dp,
+                        vertical = 6.dp,
+                    ),
+                colors =
+                    ButtonDefaults.outlinedButtonColors(
+                        containerColor = Color.Transparent,
+                        contentColor = scheme.onSurface,
+                    ),
+                shapes = ButtonDefaults.shapes(shape = CircleShape),
+            ) {
+                Icon(Icons.Default.Tune, strings[R.string.sound], Modifier.size(18.dp))
+                if (!compactFooter) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        strings[R.string.sound],
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilledIconToggleButton(
+                    checked = lyricsTab,
+                    onCheckedChange = onToggleLyrics,
+                    modifier = Modifier.size(width = 60.dp, height = 44.dp),
+                    shape = RoundedCornerShape(lyricsRadius),
+                    colors =
+                        IconButtonDefaults.filledIconToggleButtonColors(
+                            containerColor = scheme.surfaceContainerHigh.copy(alpha = 0.86f),
+                            contentColor = scheme.onSurfaceVariant,
+                            checkedContainerColor = scheme.primary,
+                            checkedContentColor = scheme.onPrimary,
+                        ),
+                ) {
+                    Icon(
+                        Icons.Default.FormatQuote,
+                        strings[R.string.player_screen_lyrics],
+                        Modifier.size(22.dp),
+                    )
+                }
+                FilledTonalButton(
+                    onClick = onOpenQueue,
+                    modifier = Modifier.height(44.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    colors =
+                        ButtonDefaults.filledTonalButtonColors(
+                            containerColor = scheme.surfaceContainerHigh.copy(alpha = 0.86f),
+                            contentColor = scheme.onSurface,
+                        ),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.QueueMusic,
+                        strings[R.string.queue],
+                        Modifier.size(20.dp),
+                    )
+                    if (!compactFooter && queueSize > 0) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "$queuePosition/$queueSize",
+                            style =
+                                MaterialTheme.typography.labelMedium.copy(
+                                    fontFeatureSettings = "tnum"
+                                ),
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
     }
@@ -1316,7 +1537,7 @@ internal fun QueueSheet(
                 ) {
                     itemsIndexed(
                         upcoming,
-                        key = { n, entry -> "${entry.cycle}:${entry.trackId}:${entry.manual}" },
+                        key = { n, entry -> "$n:${entry.cycle}:${entry.trackId}:${entry.manual}" },
                     ) { n, entry ->
                         val index = state.queue.index + n + 1
                         lookup[entry.trackId]?.let { t ->
@@ -1497,14 +1718,46 @@ private fun FullPlayerTimeline(track: Track, state: PlaybackState, vm: LadViewMo
 @Composable
 private fun MiniProgress(state: PlaybackState, palette: ColorScheme, vm: LadViewModel?) {
     val settings = LocalLadSettings.current
+    val owner = LocalLifecycleOwner.current
     val clock = if (vm != null) vm.playback.state.collectAsStateWithLifecycle().value else state
-    val progress =
+    val baseProgress =
         if (clock.durationMs > 0) (clock.positionMs.toFloat() / clock.durationMs).coerceIn(0f, 1f)
         else 0f
+    // Interpolate smoothly at native display VSync (60/90/120Hz) so the minimized bar glides
+    // continuously between 1-second PlaybackService ticks with zero recomposition.
+    val liveProgress = remember { mutableFloatStateOf(baseProgress) }
+    LaunchedEffect(
+        clock.current?.id,
+        clock.playing,
+        clock.positionMs,
+        clock.positionTimestampMs,
+        clock.durationMs,
+        clock.speed,
+        settings.animations,
+        owner,
+    ) {
+        liveProgress.floatValue = baseProgress
+        if (clock.playing && clock.durationMs > 0 && settings.animations) {
+            owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (
+                    isActive &&
+                        (currentCoroutineContext()[MotionDurationScale]?.scaleFactor ?: 1f) > 0f
+                ) {
+                    withFrameNanos {
+                        val elapsed =
+                            (android.os.SystemClock.elapsedRealtime() - clock.positionTimestampMs)
+                                .coerceIn(0L, 2500L)
+                        val liveMs = clock.positionMs + elapsed * clock.speed
+                        liveProgress.floatValue = (liveMs / clock.durationMs).coerceIn(0f, 1f)
+                    }
+                }
+            }
+        }
+    }
     Box(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 6.dp)) {
         if (settings.seekStyle.startsWith("wave")) {
             LinearWavyProgressIndicator(
-                progress = { progress },
+                progress = { liveProgress.floatValue },
                 modifier = Modifier.fillMaxWidth().height(6.dp),
                 color = palette.primary,
                 trackColor = palette.primary.copy(alpha = 0.16f),
@@ -1513,7 +1766,7 @@ private fun MiniProgress(state: PlaybackState, palette: ColorScheme, vm: LadView
             )
         } else {
             LinearProgressIndicator(
-                progress = { progress },
+                progress = { liveProgress.floatValue },
                 modifier = Modifier.fillMaxWidth().height(3.dp),
                 color = palette.primary,
                 trackColor = palette.primary.copy(alpha = 0.16f),
@@ -1524,9 +1777,32 @@ private fun MiniProgress(state: PlaybackState, palette: ColorScheme, vm: LadView
 
 @Composable
 private fun MiniTime(state: PlaybackState, palette: ColorScheme, vm: LadViewModel?) {
+    val settings = LocalLadSettings.current
+    val owner = LocalLifecycleOwner.current
     val clock = if (vm != null) vm.playback.state.collectAsStateWithLifecycle().value else state
+    val liveMs by
+        produceState(
+            clock.positionMs,
+            clock.playing,
+            clock.positionMs,
+            clock.positionTimestampMs,
+            clock.durationMs,
+            clock.speed,
+            settings.animations,
+            owner,
+        ) {
+            value = clock.positionMs
+            if (clock.playing && clock.durationMs > 0) {
+                owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    while (isActive) {
+                        value = livePositionMs(clock)
+                        kotlinx.coroutines.delay(250L)
+                    }
+                }
+            }
+        }
     Text(
-        "${duration(clock.positionMs)} · ${duration(clock.durationMs)}",
+        "${duration(liveMs)} · ${duration(clock.durationMs)}",
         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
         color = palette.primary,
     )

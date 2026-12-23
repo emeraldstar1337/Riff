@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,7 +25,9 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -184,7 +187,9 @@ fun EmptyState(title: String, body: String, button: String? = null, onClick: () 
 }
 
 val LocalTrackDetails = staticCompositionLocalOf<(Track) -> Unit> { {} }
+val LocalPlayNext = staticCompositionLocalOf<(Track) -> Unit> { {} }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TrackRow(
     track: Track,
@@ -198,8 +203,10 @@ fun TrackRow(
 ) {
     val strings = rememberText()
     val animations = LocalLadSettings.current.animations
+    val haptic = LocalHapticFeedback.current
     var menu by remember { mutableStateOf(false) }
     val details = LocalTrackDetails.current
+    val playNext = LocalPlayNext.current
     val corner by
         animateDpAsState(
             if (active) 28.dp else 20.dp,
@@ -219,15 +226,24 @@ fun TrackRow(
     val subColor =
         if (active) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
         else MaterialTheme.colorScheme.onSurfaceVariant
+    val resolvedShape =
+        if (active) RoundedCornerShape(corner) else (shape ?: RoundedCornerShape(corner))
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = if (active) RoundedCornerShape(corner) else (shape ?: RoundedCornerShape(corner)),
+        shape = resolvedShape,
         color = container,
         contentColor = contentColor,
-        onClick = onClick,
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(10.dp),
+            Modifier.fillMaxWidth()
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        menu = true
+                    },
+                )
+                .padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -272,47 +288,52 @@ fun TrackRow(
                 )
             if (trailing != null) trailing()
             else
-                Box {
-                    IconButton(onClick = { menu = true }, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Default.MoreVert, strings[R.string.track_actions])
-                    }
-                    if (menu)
-                        ExpressiveActions(
-                            track.title,
-                            strings.metadata(track.artist),
-                            { menu = false },
-                            listOf(
-                                PlayerAction(
-                                    strings[R.string.track_information_and_tags],
-                                    strings[R.string.file_artwork_and_statistics],
-                                    Icons.Default.Info,
-                                ) {
-                                    menu = false
-                                    details(track)
-                                },
-                                PlayerAction(
-                                    if (track.favorite) strings[R.string.remove_from_favourites]
-                                    else strings[R.string.add_to_favourites],
-                                    "",
-                                    if (track.favorite) Icons.Default.FavoriteBorder
-                                    else Icons.Default.Favorite,
-                                ) {
-                                    menu = false
-                                    onFavorite()
-                                },
-                                PlayerAction(
-                                    strings[R.string.add_to_playlist],
-                                    "",
-                                    Icons.AutoMirrored.Filled.PlaylistAdd,
-                                ) {
-                                    menu = false
-                                    onAdd()
-                                },
-                            ),
-                        )
+                IconButton(onClick = { menu = true }, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Default.MoreVert, strings[R.string.track_actions])
                 }
         }
     }
+    if (menu)
+        ExpressiveActions(
+            track.title,
+            strings.metadata(track.artist),
+            { menu = false },
+            listOf(
+                PlayerAction(
+                    strings[R.string.play_next],
+                    strings[R.string.play_next_hint],
+                    Icons.AutoMirrored.Filled.QueueMusic,
+                ) {
+                    menu = false
+                    playNext(track)
+                },
+                PlayerAction(
+                    if (track.favorite) strings[R.string.remove_from_favourites]
+                    else strings[R.string.add_to_favourites],
+                    "",
+                    if (track.favorite) Icons.Default.FavoriteBorder else Icons.Default.Favorite,
+                ) {
+                    menu = false
+                    onFavorite()
+                },
+                PlayerAction(
+                    strings[R.string.add_to_playlist],
+                    "",
+                    Icons.AutoMirrored.Filled.PlaylistAdd,
+                ) {
+                    menu = false
+                    onAdd()
+                },
+                PlayerAction(
+                    strings[R.string.track_information_and_tags],
+                    strings[R.string.file_artwork_and_statistics],
+                    Icons.Default.Info,
+                ) {
+                    menu = false
+                    details(track)
+                },
+            ),
+        )
 }
 
 @Composable

@@ -617,4 +617,12 @@
     <string name="share_style_tinted">Tonal</string>
     <string name="share_style_dark">Obsidian</string>
     <string name="share_style_light">Paper</string>
+    <string name="play_next">Play next</string>
+    <string name="play_next_hint">Plays right after the current track</string>
+    <string name="playing_next_snack">Playing next: %1$s</string>
+    <string name="playback_error_audio">Audio decoder had a hiccup. Try playing the track again.</string>
+    <string name="playback_error_file">This audio file could not be opened.</string>
+    <string name="lyrics_mode_title">Lyrics highlight mode</string>
+    <string name="lyrics_mode_words">By words</string>
+    <string name="lyrics_mode_lines">By lines</string>
 </resources>
