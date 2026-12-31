@@ -131,7 +131,7 @@ internal fun expressivePolarRadius(
         "squircle" -> {
             val u = abs(cos(angleRad)).pow(4.2)
             val v = abs(sin(angleRad)).pow(4.2)
-            (1.0 / (u + v).pow(1.0 / 4.2)).toFloat().coerceAtMost(1.12f)
+            (1.0 / (u + v).pow(1.0 / 4.2)).toFloat().coerceAtMost(1.22f)
         }
         else -> roundedSquarePolarRadius(angleRad, cornerFraction)
     }
@@ -156,11 +156,25 @@ val CookieShape: Shape = polarGenericShape("cookie")
 val SunnyShape: Shape = polarGenericShape("sunny")
 val SquircleShape: Shape = polarGenericShape("squircle")
 
+private const val MORPH_STEPS = 200
+private val morphCosTable = FloatArray(MORPH_STEPS + 1) { i -> cos(i * 2.0 * PI / MORPH_STEPS).toFloat() }
+private val morphSinTable = FloatArray(MORPH_STEPS + 1) { i -> sin(i * 2.0 * PI / MORPH_STEPS).toFloat() }
+private val morphRadiusCache = java.util.concurrent.ConcurrentHashMap<String, FloatArray>()
+
+private fun cachedMorphRadii(shape: String, cornerFraction: Float): FloatArray {
+    val key = "$shape:${(cornerFraction * 1000).toInt()}"
+    return morphRadiusCache.getOrPut(key) {
+        FloatArray(MORPH_STEPS + 1) { i ->
+            expressivePolarRadius(shape, i * 2.0 * PI / MORPH_STEPS, cornerFraction)
+        }
+    }
+}
+
 /**
  * Continuous Material 3 Expressive polar shape morph between any chosen pause shape (morphFraction = 0f)
  * and any chosen playing shape (morphFraction = 1f), with smooth cubic easing across intermediate silhouettes.
  */
-internal class MorphedCoverShape(
+internal data class MorphedCoverShape(
     private val pauseShape: String,
     private val playShape: String,
     private val morphFraction: Float,
@@ -174,19 +188,16 @@ internal class MorphedCoverShape(
         val cx = size.width / 2f
         val cy = size.height / 2f
         val t = morphFraction.coerceIn(0f, 1f)
-        // Subtle mid-morph organic tension pinch (M3E liquid morph principle)
         val midPinch =
             if (pauseShape != playShape) 1f - 0.035f * sin(t * PI.toFloat()) else 1f
+        val fromRadii = cachedMorphRadii(pauseShape, cornerFraction)
+        val toRadii = cachedMorphRadii(playShape, cornerFraction)
         val path =
             Path().apply {
-                val steps = 200
-                for (i in 0..steps) {
-                    val angle = i * 2.0 * PI / steps
-                    val fromR = expressivePolarRadius(pauseShape, angle, cornerFraction)
-                    val toR = expressivePolarRadius(playShape, angle, cornerFraction)
-                    val r = (fromR + (toR - fromR) * t) * midPinch
-                    val x = (cx + cx * r * cos(angle).toFloat()).coerceIn(0f, size.width)
-                    val y = (cy + cy * r * sin(angle).toFloat()).coerceIn(0f, size.height)
+                for (i in 0..MORPH_STEPS) {
+                    val r = (fromRadii[i] + (toRadii[i] - fromRadii[i]) * t) * midPinch
+                    val x = (cx + cx * r * morphCosTable[i]).coerceIn(0f, size.width)
+                    val y = (cy + cy * r * morphSinTable[i]).coerceIn(0f, size.height)
                     if (i == 0) moveTo(x, y) else lineTo(x, y)
                 }
                 close()

@@ -213,7 +213,7 @@ fun LadApp(vm: LadViewModel = viewModel()) {
                 }
             }
             BoxWithConstraints(Modifier.fillMaxSize()) {
-                val useNavRail = maxWidth >= 600.dp && isTopLevel && recap == null
+                val useNavRail = maxWidth >= 600.dp && isTopLevel
                 Row(Modifier.fillMaxSize()) {
                     if (useNavRail) {
                         AdaptiveNavRail(
@@ -232,7 +232,7 @@ fun LadApp(vm: LadViewModel = viewModel()) {
                                 ),
                         snackbarHost = { SnackbarHost(snack) },
                         topBar = {
-                            if (recap == null) {
+                            run {
                                 val titleText =
                                     when (route) {
                                         "home" -> strings[R.string.lad]
@@ -343,41 +343,29 @@ fun LadApp(vm: LadViewModel = viewModel()) {
                             }
                         },
                         bottomBar = {
-                            if (recap == null)
-                                Column(Modifier.background(MaterialTheme.colorScheme.surface)) {
-                                    if (playback.current != null)
-                                        MiniPlayer(
-                                            playback,
-                                            onOpen = { playerOpen = true },
-                                            onToggle = { vm.playback.toggle() },
-                                            onNext = { vm.playback.next() },
-                                            vm = vm,
-                                        )
-                                    if (isTopLevel && !useNavRail)
-                                        FloatingDock(
-                                            tabs = tabs,
-                                            selected = route,
-                                            onSelect = onTabSelect,
-                                            navStyle = storedSettings.navStyle,
-                                            statsBadge = hasSeasonBadge,
-                                        )
-                                    else Spacer(Modifier.navigationBarsPadding())
-                                }
+                            Column(Modifier.background(MaterialTheme.colorScheme.surface)) {
+                                if (playback.current != null)
+                                    MiniPlayer(
+                                        playback,
+                                        onOpen = { playerOpen = true },
+                                        onToggle = { vm.playback.toggle() },
+                                        onNext = { vm.playback.next() },
+                                        vm = vm,
+                                        visible = !playerOpen && recap == null,
+                                    )
+                                if (isTopLevel && !useNavRail)
+                                    FloatingDock(
+                                        tabs = tabs,
+                                        selected = route,
+                                        onSelect = onTabSelect,
+                                        navStyle = storedSettings.navStyle,
+                                        statsBadge = hasSeasonBadge,
+                                    )
+                                else Spacer(Modifier.navigationBarsPadding())
+                            }
                         },
                     ) { padding ->
-                        if (recap != null) {
-                            val value = recap!!
-                            RecapScreen(
-                                value.first,
-                                value.second,
-                                value.third,
-                                onClose = { recap = null },
-                                animations = settings.animations,
-                                settings = settings,
-                                tracks = tracks,
-                            )
-                        } else
-                            NavHost(
+                        NavHost(
                                 navController = nav,
                                 startDestination = "home",
                                 enterTransition = {
@@ -460,7 +448,9 @@ fun LadApp(vm: LadViewModel = viewModel()) {
                                 }
                                 composable("artist") {
                                     val rows =
-                                        artistIds.asSequence().mapNotNull { lookup[it] }.toList()
+                                        remember(artistIds, lookup) {
+                                            artistIds.asSequence().mapNotNull { lookup[it] }.toList()
+                                        }
                                     val albums =
                                         remember(rows, tracks) {
                                             val keys = rows.map { it.albumKey() }.toSet()
@@ -478,16 +468,19 @@ fun LadApp(vm: LadViewModel = viewModel()) {
                                     )
                                 }
                                 composable("collection") {
-                                    collection.let { (name, list) ->
-                                        TrackListScreen(
-                                            name,
-                                            list.mapNotNull { old -> lookup[old.id] },
-                                            playback.current?.id,
-                                            vm,
-                                            add,
-                                            showCover = true,
-                                        )
-                                    }
+                                    val (name, list) = collection
+                                    val resolved =
+                                        remember(list, lookup) {
+                                            list.mapNotNull { old -> lookup[old.id] }
+                                        }
+                                    TrackListScreen(
+                                        name,
+                                        resolved,
+                                        playback.current?.id,
+                                        vm,
+                                        add,
+                                        showCover = true,
+                                    )
                                 }
                                 composable("stats") {
                                     val statsRuns by
@@ -553,6 +546,26 @@ fun LadApp(vm: LadViewModel = viewModel()) {
                     TrackDetailsPanel(it, appHistory, vm) { vm.selectedDetails.value = null }
                 }
                 if (audioOpen) AudioPanel(settings, playback, vm) { vm.audioOpen.value = false }
+            }
+            AnimatedVisibility(
+                visible = recap != null,
+                enter = fadeIn(LadMotion.defaultEffects(settings.animations)),
+                exit = fadeOut(LadMotion.fastEffects(settings.animations)),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                val activeRecap = remember { mutableStateOf(recap) }
+                if (recap != null) activeRecap.value = recap
+                activeRecap.value?.let { value ->
+                    RecapScreen(
+                        value.first,
+                        value.second,
+                        value.third,
+                        onClose = { recap = null },
+                        animations = settings.animations,
+                        settings = settings,
+                        tracks = tracks,
+                    )
+                }
             }
             if (playerOpen)
                 FullPlayer(playback, tracks, settings, vm, onClose = { playerOpen = false })

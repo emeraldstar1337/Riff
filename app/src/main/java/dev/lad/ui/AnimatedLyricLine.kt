@@ -118,14 +118,18 @@ internal fun LyricLineText(
             if (animations) MaterialTheme.motionScheme.defaultSpatialSpec() else snap(),
             label = "lyric rise",
         )
-    // Keep nearby lines crisp like editorial subtitles; apply whisper-light depth blur only far away.
-    val softFocus by
-        animateFloatAsState(
-            if (active || distance < 4 || !animations) 0f
-            else ((distance - 3).coerceAtMost(3) * 0.35f),
-            if (animations) MaterialTheme.motionScheme.defaultEffectsSpec() else snap(),
-            label = "lyric depth",
-        )
+    // Quantize depth blur to discrete steps so RenderEffect isn't reallocated every animation frame.
+    val blurStepDp =
+        if (active || distance < 4 || !animations) 0f
+        else ((distance - 3).coerceAtMost(3) * 0.35f)
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val cachedBlurEffect =
+        remember(blurStepDp, density) {
+            if (blurStepDp > 0.01f && android.os.Build.VERSION.SDK_INT >= 31) {
+                val px = with(density) { blurStepDp.dp.toPx() }
+                BlurEffect(px, px, TileMode.Decal)
+            } else null
+        }
     val scheme = MaterialTheme.colorScheme
     val dim = appearance.lyricsDim.coerceIn(0.18f, 0.6f)
     val baseAlpha =
@@ -164,38 +168,46 @@ internal fun LyricLineText(
                 scaleX = emphasis
                 scaleY = emphasis
                 translationY = lift.dp.toPx()
-                renderEffect =
-                    if (softFocus > 0.01f && android.os.Build.VERSION.SDK_INT >= 31)
-                        BlurEffect(softFocus.dp.toPx(), softFocus.dp.toPx(), TileMode.Decal)
-                    else null
+                renderEffect = cachedBlurEffect
             }
             .drawWithCache {
                 val result = layout
-                val layoutLength = result?.layoutInput?.text?.length ?: 0
+                val rawText = result?.layoutInput?.text?.text ?: ""
+                val layoutLength = rawText.length
                 val featherPx = 28.dp.toPx()
                 val glowBlur = 8.dp.toPx()
-                val wordMeta =
-                    if (result != null) {
-                        words.mapNotNull { w ->
-                            if (w.start < 0 || w.start >= w.end || w.end > layoutLength) null
-                            else {
-                                val firstLine = result.getLineForOffset(w.start)
-                                val lastChar = (w.end - 1).coerceAtLeast(w.start)
-                                val lastLine = result.getLineForOffset(lastChar)
-                                val rtl =
-                                    result.getBidiRunDirection(w.start) ==
-                                        ResolvedTextDirection.Rtl
-                                val startBox = result.getBoundingBox(w.start)
-                                val endBox = result.getBoundingBox(lastChar)
-                                WordSweepGeometry(
-                                    word = w,
-                                    firstLine = firstLine,
-                                    lastLine = lastLine,
-                                    rtl = rtl,
-                                    startEdge = if (rtl) startBox.right else startBox.left,
-                                    endEdge = if (rtl) endBox.left else endBox.right,
-                                )
+                val pad = maxOf(12.dp.toPx(), glowBlur * 1.6f)
+                val lineCount = result?.lineCount ?: 0
+                val wordsByLine: List<List<WordSweepGeometry>> =
+                    if (result != null && lineCount > 0) {
+                        val allMeta =
+                            words.mapIndexedNotNull { idx, w ->
+                                if (w.start < 0 || w.start >= w.end || w.end > layoutLength) null
+                                else {
+                                    val firstLine = result.getLineForOffset(w.start)
+                                    val lastChar =
+                                        if (w.end > w.start + 1 && Character.isLowSurrogate(rawText[w.end - 1]))
+                                            (w.end - 2).coerceAtLeast(w.start)
+                                        else (w.end - 1).coerceAtLeast(w.start)
+                                    val lastLine = result.getLineForOffset(lastChar)
+                                    val rtl =
+                                        result.getBidiRunDirection(w.start) ==
+                                            ResolvedTextDirection.Rtl
+                                    val startBox = result.getBoundingBox(w.start)
+                                    val endBox = result.getBoundingBox(lastChar)
+                                    WordSweepGeometry(
+                                        word = w,
+                                        nextWordTimeMs = words.getOrNull(idx + 1)?.timeMs,
+                                        firstLine = firstLine,
+                                        lastLine = lastLine,
+                                        rtl = rtl,
+                                        startEdge = if (rtl) startBox.right else startBox.left,
+                                        endEdge = if (rtl) endBox.left else endBox.right,
+                                    )
+                                }
                             }
+                        List(lineCount) { visualLine ->
+                            allMeta.filter { visualLine in it.firstLine..it.lastLine }
                         }
                     } else emptyList()
                 onDrawWithContent {
@@ -205,11 +217,9 @@ internal fun LyricLineText(
                             animations &&
                             wordMode &&
                             result != null &&
-                            wordMeta.isNotEmpty()
+                            wordsByLine.isNotEmpty()
                     ) {
                         val now = time.longValue
-                        val lineCount = result.lineCount
-                        val pad = 4.dp.toPx()
                         val bounds = Rect(-pad, -pad, size.width + pad, size.height + pad)
                         drawIntoCanvas { canvas ->
                             canvas.saveLayer(bounds, layerPaint)
@@ -223,8 +233,9 @@ internal fun LyricLineText(
                                         blurRadius = glowBlur,
                                     ),
                             )
-                            // Mask each wrapped line with a silky horizontal feathered gradient
-                            // following the live word-by-word sweep progress.
+                            // Mask each wrapped line with a continuous feathered gradient across
+                            // [lineLeft - feather, lineRight + feather] so alpha glides 0% -> 100%
+                            // with zero start/end opacity snap.
                             for (visualLine in 0 until lineCount) {
                                 val lineTop =
                                     if (visualLine == 0) -pad else result.getLineTop(visualLine)
@@ -234,10 +245,7 @@ internal fun LyricLineText(
                                 val lineLeft = result.getLineLeft(visualLine)
                                 val lineRight = result.getLineRight(visualLine)
                                 val lineWidth = (lineRight - lineLeft).coerceAtLeast(1f)
-                                val lineWords =
-                                    wordMeta.filter {
-                                        visualLine in it.firstLine..it.lastLine
-                                    }
+                                val lineWords = wordsByLine[visualLine]
                                 if (lineWords.isEmpty()) {
                                     drawRect(
                                         Color.Transparent,
@@ -247,8 +255,11 @@ internal fun LyricLineText(
                                     )
                                     continue
                                 }
-                                val isRtl = lineWords.first().rtl
-                                var sweepEdge = if (isRtl) lineRight + featherPx else lineLeft - featherPx
+                                val isRtl =
+                                    result.getParagraphDirection(result.getLineStart(visualLine)) ==
+                                        ResolvedTextDirection.Rtl
+                                val feather = minOf(featherPx, lineWidth * 0.45f).coerceAtLeast(8f)
+                                var sweepEdge = if (isRtl) lineRight + feather else lineLeft - feather
                                 var allCompleted = true
                                 var anyStarted = false
                                 for (i in lineWords.indices) {
@@ -256,20 +267,34 @@ internal fun LyricLineText(
                                     val w = gm.word
                                     val wEnd =
                                         w.endTimeMs
-                                            ?: lineWords.getOrNull(i + 1)?.word?.timeMs
+                                            ?: gm.nextWordTimeMs
                                             ?: endTimeMs
                                             ?: (w.timeMs + 900L)
                                     val dur = (wEnd - w.timeMs).coerceAtLeast(1L)
-                                    val p = ((now - w.timeMs).toFloat() / dur).coerceIn(0f, 1f)
+                                    val rawP = ((now - w.timeMs).toFloat() / dur).coerceIn(0f, 1f)
+                                    val wrappedLines = (gm.lastLine - gm.firstLine + 1).coerceAtLeast(1)
+                                    val p =
+                                        if (wrappedLines == 1) rawP
+                                        else {
+                                            val sliceStart = (visualLine - gm.firstLine).toFloat() / wrappedLines
+                                            val sliceSpan = 1f / wrappedLines
+                                            ((rawP - sliceStart) / sliceSpan).coerceIn(0f, 1f)
+                                        }
                                     if (p > 0f) anyStarted = true
                                     if (p < 1f) allCompleted = false
                                     if (p > 0f) {
                                         val segStart =
-                                            if (visualLine == gm.firstLine) gm.startEdge
-                                            else if (isRtl) lineRight else lineLeft
+                                            if (visualLine == gm.firstLine) {
+                                                if (gm.rtl == isRtl) gm.startEdge
+                                                else if (isRtl) maxOf(gm.startEdge, gm.endEdge)
+                                                else minOf(gm.startEdge, gm.endEdge)
+                                            } else if (isRtl) lineRight else lineLeft
                                         val segEnd =
-                                            if (visualLine == gm.lastLine) gm.endEdge
-                                            else if (isRtl) lineLeft else lineRight
+                                            if (visualLine == gm.lastLine) {
+                                                if (gm.rtl == isRtl) gm.endEdge
+                                                else if (isRtl) minOf(gm.startEdge, gm.endEdge)
+                                                else maxOf(gm.startEdge, gm.endEdge)
+                                            } else if (isRtl) lineLeft else lineRight
                                         val pos = segStart + (segEnd - segStart) * p
                                         sweepEdge =
                                             if (isRtl) minOf(sweepEdge, pos)
@@ -284,21 +309,27 @@ internal fun LyricLineText(
                                         blendMode = BlendMode.DstIn,
                                     )
                                 } else if (!allCompleted) {
-                                    val feather = minOf(featherPx, lineWidth * 0.45f).coerceAtLeast(8f)
+                                    // Map progress smoothly across [lineLeft - feather .. lineRight + feather]
+                                    // so the leading edge enters at 0% and exits past 100% seamlessly.
+                                    val progressAcrossLine =
+                                        if (!isRtl) ((sweepEdge - lineLeft) / lineWidth).coerceIn(0f, 1f)
+                                        else ((lineRight - sweepEdge) / lineWidth).coerceIn(0f, 1f)
                                     val maskBrush =
                                         if (!isRtl) {
+                                            val startX = lineLeft - feather + progressAcrossLine * (lineWidth + feather)
                                             Brush.horizontalGradient(
                                                 0f to Color.Black,
                                                 1f to Color.Transparent,
-                                                startX = (sweepEdge - feather).coerceAtLeast(lineLeft - feather),
-                                                endX = sweepEdge + feather * 0.65f,
+                                                startX = startX,
+                                                endX = startX + feather,
                                             )
                                         } else {
+                                            val endX = lineRight + feather - progressAcrossLine * (lineWidth + feather)
                                             Brush.horizontalGradient(
                                                 0f to Color.Transparent,
                                                 1f to Color.Black,
-                                                startX = sweepEdge - feather * 0.65f,
-                                                endX = (sweepEdge + feather).coerceAtMost(lineRight + feather),
+                                                startX = endX - feather,
+                                                endX = endX,
                                             )
                                         }
                                     drawRect(
@@ -308,7 +339,6 @@ internal fun LyricLineText(
                                         blendMode = BlendMode.DstIn,
                                     )
                                 }
-                                // If allCompleted -> leave fully lit (alpha 1.0) on this visual line!
                             }
                             canvas.restore()
                         }
@@ -317,7 +347,7 @@ internal fun LyricLineText(
             },
         style = lyricTextStyle(appearance),
         textAlign = if (centered) TextAlign.Center else TextAlign.Start,
-        fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+        fontWeight = FontWeight.Bold,
         color = color,
         onTextLayout = { layout = it },
     )
@@ -325,6 +355,7 @@ internal fun LyricLineText(
 
 private data class WordSweepGeometry(
     val word: dev.lad.domain.LyricWord,
+    val nextWordTimeMs: Long?,
     val firstLine: Int,
     val lastLine: Int,
     val rtl: Boolean,

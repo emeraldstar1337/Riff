@@ -2,12 +2,25 @@
 
 package dev.lad.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import dev.lad.data.Settings
+
+private tailrec fun Context.findActivity(): Activity? =
+    when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findActivity()
+        else -> null
+    }
 
 @Composable
 fun LadTheme(settings: Settings, content: @Composable () -> Unit) {
@@ -19,37 +32,33 @@ fun LadTheme(settings: Settings, content: @Composable () -> Unit) {
         }
     val accent = AccentColors[settings.accent] ?: AccentColors.getValue("violet")
     val dynamic = settings.dynamicColor && Build.VERSION.SDK_INT >= 31
-    val base =
+    val styled =
         if (dynamic) {
             if (dark) dynamicDarkColorScheme(androidx.compose.ui.platform.LocalContext.current)
             else dynamicLightColorScheme(androidx.compose.ui.platform.LocalContext.current)
         } else coverScheme(accent, if (dark) darkColorScheme() else lightColorScheme())
-    val styled =
-        if (dark && !dynamic)
-            base.copy(
-                surface = LadColors.night,
-                background = LadColors.night,
-                surfaceContainerLowest = LadColors.surfaceLowest,
-                surfaceContainerLow = LadColors.surfaceLow,
-                surfaceContainer = LadColors.surface,
-                surfaceContainerHigh = LadColors.surfaceHigh,
-                surfaceContainerHighest = LadColors.surfaceHighest,
-                onSurface = LadColors.ink,
-                onSurfaceVariant = LadColors.muted,
-            )
-        else base
     val scheme =
         if (dark && settings.pureBlack)
             styled.copy(
                 surface = Color.Black,
                 background = Color.Black,
                 surfaceContainerLowest = Color.Black,
-                surfaceContainerLow = Color(0xFF0A0D10),
-                surfaceContainer = Color(0xFF12161A),
-                surfaceContainerHigh = Color(0xFF1B2127),
-                surfaceContainerHighest = Color(0xFF242B33),
+                surfaceContainerLow = lerp(Color.Black, styled.surfaceContainerLow, 0.55f),
+                surfaceContainer = lerp(Color.Black, styled.surfaceContainer, 0.65f),
+                surfaceContainerHigh = lerp(Color.Black, styled.surfaceContainerHigh, 0.72f),
+                surfaceContainerHighest = lerp(Color.Black, styled.surfaceContainerHighest, 0.78f),
             )
         else styled
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        LaunchedEffect(view, dark) {
+            val window = view.context.findActivity()?.window ?: return@LaunchedEffect
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = !dark
+            }
+        }
+    }
     val textResources = dev.lad.i18n.rememberLocalizedText()
     CompositionLocalProvider(
         LocalLadSettings provides settings,

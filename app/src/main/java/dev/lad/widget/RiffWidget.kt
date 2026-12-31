@@ -147,9 +147,9 @@ open class RiffWidget : AppWidgetProvider() {
         }
 
         private fun renderCompactBackdrop(palette: WidgetPalette): Bitmap {
-            val w = 480
-            val h = 144
-            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val w = 320
+            val h = 96
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565)
             val c = Canvas(out)
             val p = Paint(Paint.ANTI_ALIAS_FLAG)
             p.shader =
@@ -164,33 +164,31 @@ open class RiffWidget : AppWidgetProvider() {
                 )
             c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
             p.shader = null
-            // Subtle Riff acoustic sine wave across the lower edge
             val wp =
                 Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     style = Paint.Style.STROKE
-                    strokeWidth = 4f
+                    strokeWidth = 3f
                     strokeCap = Paint.Cap.ROUND
                     color = ColorUtils.setAlphaComponent(palette.accentPrimary, 46)
                 }
             val wave = Path()
             var x = 0f
             while (x <= w) {
-                val y = h * 0.78f + sin((x / w) * 3.0 * 2.0 * PI).toFloat() * 10f
+                val y = h * 0.65f + sin((x / w) * 3.0 * 2.0 * PI).toFloat() * 7f
                 if (x == 0f) wave.moveTo(x, y) else wave.lineTo(x, y)
-                x += 12f
+                x += 10f
             }
             c.drawPath(wave, wp)
             return out
         }
 
         private fun renderArtworkBackdrop(cover: Bitmap?, palette: WidgetPalette): Bitmap {
-            val w = 480
-            val h = 320
-            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val w = 240
+            val h = 160
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565)
             val c = Canvas(out)
             val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
             if (cover != null) {
-                // Softly downscaled & upscaled ambient cover wash (fast, zero RenderScript dependency)
                 val tiny = Bitmap.createScaledBitmap(cover, 24, 24, true)
                 c.drawBitmap(tiny, null, RectF(0f, 0f, w.toFloat(), h.toFloat()), p)
                 if (tiny !== cover) tiny.recycle()
@@ -201,11 +199,11 @@ open class RiffWidget : AppWidgetProvider() {
                         0f,
                         h.toFloat(),
                         intArrayOf(
-                            ColorUtils.setAlphaComponent(palette.bgTop, 185),
-                            ColorUtils.setAlphaComponent(palette.bgBottom, 232),
-                            ColorUtils.setAlphaComponent(palette.bgBottom, 250),
+                            ColorUtils.setAlphaComponent(palette.bgTop, 212),
+                            ColorUtils.setAlphaComponent(palette.bgBottom, 238),
+                            ColorUtils.setAlphaComponent(palette.bgBottom, 252),
                         ),
-                        floatArrayOf(0f, 0.58f, 1f),
+                        floatArrayOf(0f, 0.56f, 1f),
                         Shader.TileMode.CLAMP,
                     )
                 c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
@@ -256,36 +254,44 @@ open class RiffWidget : AppWidgetProvider() {
                     val state = app.playback.state.value
                     val coverShape =
                         runCatching { app.settings.settings.first().coverShape }
-                            .getOrDefault("soft")
+                            .getOrDefault("rounded")
                     val prefs = app.getSharedPreferences("widget_state", Context.MODE_PRIVATE)
-                    state.current?.let {
+                    val current = state.current
+                    if (current != null) {
                         prefs
                             .edit()
-                            .putString("title", it.title)
-                            .putString("artist", it.artist)
-                            .putString("artwork", it.artwork)
-                            .putBoolean("favorite", it.favorite)
+                            .putString("title", current.title)
+                            .putString("artist", current.artist)
+                            .putString("artwork", current.artwork)
+                            .putBoolean("favorite", current.favorite)
                             .apply()
+                    } else if (
+                        state.queueLoaded &&
+                            state.queue.entries.isEmpty() &&
+                            state.queue.source.isEmpty()
+                    ) {
+                        // Queue was explicitly cleared / all tracks removed — don't show stale removed track
+                        prefs.edit().clear().apply()
                     }
                     val local = AppLanguage.context(app)
                     val resources = dev.lad.i18n.TextResources(local)
                     val title =
-                        state.current?.title
+                        current?.title
                             ?: prefs.getString("title", null)
                             ?: local.getString(R.string.lad)
                     val artist =
-                        state.current?.artist
+                        current?.artist
                             ?: prefs.getString("artist", null)
                             ?: local.getString(R.string.widget_open_music)
-                    val favorite = state.current?.favorite ?: prefs.getBoolean("favorite", false)
-                    val art = state.current?.artwork ?: prefs.getString("artwork", null)
+                    val favorite = current?.favorite ?: prefs.getBoolean("favorite", false)
+                    val art = current?.artwork ?: prefs.getString("artwork", null)
                     val rawCover =
                         try {
                             (app.imageLoader
                                     .execute(
                                         ImageRequest.Builder(app)
                                             .data(art)
-                                            .size(480)
+                                            .size(360)
                                             .allowHardware(false)
                                             .build()
                                     )
@@ -297,24 +303,34 @@ open class RiffWidget : AppWidgetProvider() {
                             null
                         }
                     val palette = paletteFromBitmap(rawCover)
-                    val shapedCover = rawCover?.let { renderShapedCover(it, 220, coverShape) }
-                    val compactBg = renderCompactBackdrop(palette)
-                    val artworkBg = renderArtworkBackdrop(rawCover, palette)
-                    val compactPlayBg = renderPlayButtonBg(144, 144, palette.accentPrimary, state.playing)
-                    val largePlayBg = renderPlayButtonBg(216, 144, palette.accentPrimary, state.playing)
-
-                    ids.forEach { id ->
-                        val options = manager.getAppWidgetOptions(id)
-                        val large =
+                    val widgetModes =
+                        ids.associateWith { id ->
+                            val options = manager.getAppWidgetOptions(id)
                             manager.getAppWidgetInfo(id)?.provider?.className ==
                                 RiffArtworkWidget::class.java.name ||
-                                options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT) >= 150
+                                options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT) >= 180
+                        }
+                    val needsCompact = widgetModes.values.any { !it }
+                    val needsLarge = widgetModes.values.any { it }
+                    val shapedCover = rawCover?.let { renderShapedCover(it, 176, coverShape) }
+                    val compactBg = if (needsCompact) renderCompactBackdrop(palette) else null
+                    val artworkBg = if (needsLarge) renderArtworkBackdrop(rawCover, palette) else null
+                    val compactPlayBg =
+                        if (needsCompact) renderPlayButtonBg(96, 96, palette.accentPrimary, state.playing)
+                        else null
+                    val largePlayBg =
+                        if (needsLarge) renderPlayButtonBg(144, 96, palette.accentPrimary, state.playing)
+                        else null
+
+                    ids.forEach { id ->
+                        val large = widgetModes[id] == true
                         val views =
                             RemoteViews(
                                 app.packageName,
                                 if (large) R.layout.widget_artwork else R.layout.widget_compact,
                             )
-                        views.setImageViewBitmap(R.id.widget_bg, if (large) artworkBg else compactBg)
+                        val bg = if (large) artworkBg else compactBg
+                        if (bg != null) views.setImageViewBitmap(R.id.widget_bg, bg)
                         views.setTextViewText(R.id.widget_title, resources.metadata(title))
                         views.setTextViewText(R.id.widget_artist, resources.metadata(artist))
                         views.setTextColor(R.id.widget_title, palette.inkPrimary)
@@ -330,6 +346,13 @@ open class RiffWidget : AppWidgetProvider() {
                                 "setColorFilter",
                                 if (favorite) palette.accentSecondary else palette.inkPrimary,
                             )
+                            views.setContentDescription(
+                                R.id.widget_favorite,
+                                local.getString(
+                                    if (favorite) R.string.remove_from_favourites
+                                    else R.string.add_to_favourites
+                                ),
+                            )
                         }
                         if (shapedCover != null) {
                             views.setImageViewBitmap(R.id.widget_cover, shapedCover)
@@ -339,10 +362,8 @@ open class RiffWidget : AppWidgetProvider() {
                                 R.drawable.ic_riff_foreground,
                             )
                         }
-                        views.setImageViewBitmap(
-                            R.id.widget_play_bg,
-                            if (large) largePlayBg else compactPlayBg,
-                        )
+                        val playBg = if (large) largePlayBg else compactPlayBg
+                        if (playBg != null) views.setImageViewBitmap(R.id.widget_play_bg, playBg)
                         views.setImageViewResource(
                             R.id.widget_play,
                             if (state.playing) R.drawable.widget_pause else R.drawable.widget_play,

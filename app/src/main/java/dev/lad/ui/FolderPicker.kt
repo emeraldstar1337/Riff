@@ -8,7 +8,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -63,7 +64,10 @@ fun FolderPicker(
             Text(if (allow) strings[R.string.music_folders] else strings[R.string.exclude_folders])
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(
                     if (allow) strings[R.string.choose_one_or_more_folders_an]
                     else strings[R.string.hide_music_from_these_folders_and]
@@ -88,25 +92,28 @@ fun FolderPicker(
                 ) {
                     Text(strings[R.string.clear_selection])
                 }
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
-                    items(paths, key = { it }) { path ->
-                        val toggle = {
-                            selected = if (path in selected) selected - path else selected + path
-                        }
-                        Row(
-                            Modifier.fillMaxWidth().clickable(onClick = toggle),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(path in selected, { toggle() })
-                            Text(strings.folder(path), style = MaterialTheme.typography.bodyMedium)
+                Column(Modifier.fillMaxWidth()) {
+                    paths.forEach { path ->
+                        key(path) {
+                            val toggle = {
+                                selected = if (path in selected) selected - path else selected + path
+                            }
+                            Row(
+                                Modifier.fillMaxWidth().clickable(onClick = toggle),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(path in selected, { toggle() })
+                                Text(strings.folder(path), style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
                     }
                     if (paths.isEmpty())
-                        item { Text(strings[R.string.folders_appear_after_you_allow_access]) }
+                        Text(strings[R.string.folders_appear_after_you_allow_access])
                 }
                 OutlinedTextField(
                     custom,
                     { custom = it },
+                    modifier = Modifier.fillMaxWidth(),
                     label = { Text(strings[R.string.path_for_example_music_pharaoh]) },
                     singleLine = true,
                 )

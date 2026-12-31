@@ -102,13 +102,19 @@ fun LyricsContent(
         }
     val initial =
         remember(lines, offset) {
+            val live = vm.playback.state.value
+            val shifted = live.positionMs + offset
             LyricsTiming(
-                LrcParser.current(lines, state.positionMs + offset),
+                LrcParser.current(lines, shifted),
                 -1,
-                state.copy(positionMs = state.positionMs + offset),
+                live.copy(positionMs = shifted),
             )
         }
-    val timing = if (visible) progress.collectAsStateWithLifecycle(initial).value else initial
+    val activeProgress =
+        remember(visible, progress) {
+            if (visible) progress else kotlinx.coroutines.flow.emptyFlow()
+        }
+    val timing by activeProgress.collectAsStateWithLifecycle(initial)
     val position = timing.clock.positionMs
     val current = timing.index
     val owner = LocalLifecycleOwner.current
@@ -168,11 +174,13 @@ fun LyricsContent(
     LaunchedEffect(current, lines, following, visible) {
         if (visible && following && current >= 0 && lines.isNotEmpty()) {
             withFrameNanos {}
-            val viewport = list.layoutInfo.viewportSize.height
+            val info = list.layoutInfo
+            val viewport = info.viewportSize.height
             if (viewport <= 0) return@LaunchedEffect
-            val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == current }
+            val item = info.visibleItemsInfo.firstOrNull { it.index == current }
+            val topPad = info.beforeContentPadding
             val anchor = (viewport * 0.34f).toInt()
-            val targetOffset = -(anchor - (item?.size ?: 0) / 2).coerceAtLeast(0)
+            val targetOffset = -(anchor - topPad - (item?.size ?: 0) / 2)
             if (!animations) list.scrollToItem(current, targetOffset)
             else if (item != null)
                 list.animateScrollBy(

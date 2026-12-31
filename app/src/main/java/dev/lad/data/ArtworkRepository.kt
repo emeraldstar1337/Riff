@@ -24,7 +24,7 @@ fun trackArtworkUri(id: Long, source: String, modified: Long, size: Long, revisi
     "lad-art://track/$id?source=${URLEncoder.encode(source, "UTF-8")}&modified=$modified&size=$size&revision=$revision"
 
 class ArtworkRepository(private val context: Context) {
-    private val keyLocks = ConcurrentHashMap<String, Mutex>()
+    private val keyLocks = Array(64) { Mutex() }
     private val pruneLock = Mutex()
     private val directory = File(context.cacheDir, "track-artwork-v1")
     @Volatile private var prunedAt = 0L
@@ -43,48 +43,44 @@ class ArtworkRepository(private val context: Context) {
                 return@withContext file
             }
             if (absent.isFile) return@withContext null
-            val mutex = keyLocks.getOrPut(key) { Mutex() }
-            try {
-                mutex.withLock {
-                    if (file.isFile) {
-                        file.setLastModified(System.currentTimeMillis())
-                        return@withLock file
-                    }
-                    if (absent.isFile) return@withLock null
-                    val sourceParam = uri.getQueryParameter("source") ?: return@withLock null
-                    val retriever = MediaMetadataRetriever()
-                    val bytes =
-                        try {
-                            retriever.setDataSource(context, Uri.parse(sourceParam))
-                            retriever.embeddedPicture
-                        } catch (_: Exception) {
-                            return@withLock null
-                        } finally {
-                            runCatching { retriever.release() }
-                        }
-                    if (bytes == null) {
-                        runCatching { absent.writeText("") }
-                        prune(absent)
-                        return@withLock null
-                    }
-                    if (bytes.size > 20 * 1024 * 1024) return@withLock null
-                    val temporary = File(directory, "$key.tmp")
-                    try {
-                        temporary.writeBytes(bytes)
-                        if (!temporary.renameTo(file)) {
-                            temporary.delete()
-                            return@withLock null
-                        }
-                    } catch (e: Throwable) {
-                        temporary.delete()
-                        if (e is kotlinx.coroutines.CancellationException) throw e
-                        return@withLock null
-                    }
-                    prune(file)
-                    file
+            val mutex = keyLocks[(key.hashCode() and Int.MAX_VALUE) % keyLocks.size]
+            mutex.withLock {
+                if (file.isFile) {
+                    file.setLastModified(System.currentTimeMillis())
+                    return@withLock file
                 }
-            } finally {
-                if (keyLocks.size > 256) keyLocks.remove(key, mutex)
+                if (absent.isFile) return@withLock null
+                val sourceParam = uri.getQueryParameter("source") ?: return@withLock null
+                val retriever = MediaMetadataRetriever()
+                val bytes =
+                    try {
+                        retriever.setDataSource(context, Uri.parse(sourceParam))
+                        retriever.embeddedPicture
+                    } catch (_: Exception) {
+                        return@withLock null
+                    } finally {
+                        runCatching { retriever.release() }
+                    }
+                if (bytes == null) {
+                    runCatching { absent.writeText("") }
+                    prune(absent)
+                    return@withLock null
+                }
+                if (bytes.size > 20 * 1024 * 1024) return@withLock null
+                val temporary = File.createTempFile("$key-", ".tmp", directory)
+                try {
+                    temporary.writeBytes(bytes)
+                    if (!temporary.renameTo(file)) {
+                        temporary.delete()
+                        return@withLock null
+                    }
+                } catch (e: Throwable) {
+                    temporary.delete()
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    return@withLock null
+                }
+                prune(file)
+                file
             }
         }
 
@@ -99,6 +95,7 @@ class ArtworkRepository(private val context: Context) {
             var total = files.sumOf { it.length() }
             for (cached in files) {
                 if (cached.extension == "tmp" && current - cached.lastModified() > 60_000) {
+                    total -= cached.length()
                     cached.delete()
                     continue
                 }

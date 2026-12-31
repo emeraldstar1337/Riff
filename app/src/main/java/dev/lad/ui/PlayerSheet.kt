@@ -40,13 +40,17 @@ internal fun PlayerSheet(
     val strings = rememberText()
     val animations = LocalLadSettings.current.animations
     val reveal = remember { Animatable(if (animations) 0f else 1f) }
-    val offset = remember { Animatable(0f) }
+    val dragOffset = remember { mutableFloatStateOf(0f) }
+    val settleAnim = remember { Animatable(0f) }
+    var dragging by remember { mutableStateOf(false) }
+    var settleJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     var closing by remember { mutableStateOf(false) }
     fun close() {
         if (!closing) {
             closing = true
+            settleJob?.cancel()
             scope.launch {
                 reveal.animateTo(0f, LadMotion.fastEffects(animations))
                 onClose()
@@ -60,15 +64,23 @@ internal fun PlayerSheet(
             DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         val view = LocalView.current
-        SideEffect {
+        LaunchedEffect(view) {
             (view.parent as? DialogWindowProvider)
                 ?.window
                 ?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         }
+        val scrimColor = MaterialTheme.colorScheme.scrim
         Box(Modifier.fillMaxSize()) {
             Box(
                 Modifier.matchParentSize()
-                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.42f))
+                    .graphicsLayer {
+                        val currentDrag = if (dragging) dragOffset.floatValue else settleAnim.value
+                        val dragFade =
+                            if (size.height > 0f) (1f - currentDrag / (size.height * 0.65f)).coerceIn(0f, 1f)
+                            else 1f
+                        alpha = (reveal.value.coerceIn(0f, 1f) * dragFade).coerceIn(0f, 1f)
+                    }
+                    .background(scrimColor.copy(alpha = 0.42f))
                     .clickable(onClick = ::close)
             )
             Box(
@@ -80,7 +92,8 @@ internal fun PlayerSheet(
                         .fillMaxWidth()
                         .fillMaxHeight(0.96f)
                         .graphicsLayer {
-                            translationY = (1f - reveal.value) * size.height + offset.value
+                            val currentDrag = if (dragging) dragOffset.floatValue else settleAnim.value
+                            translationY = (1f - reveal.value) * size.height + currentDrag
                         }
                         .testTag("$tag-sheet"),
                     shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
@@ -93,18 +106,40 @@ internal fun PlayerSheet(
                                 .testTag("$tag-handle")
                                 .draggable(
                                     rememberDraggableState { delta ->
-                                        scope.launch {
-                                            offset.snapTo((offset.value + delta).coerceAtLeast(0f))
-                                        }
+                                        dragging = true
+                                        dragOffset.floatValue =
+                                            (dragOffset.floatValue + delta).coerceAtLeast(0f)
                                     },
                                     Orientation.Vertical,
+                                    onDragStarted = {
+                                        val wasSettling = !dragging
+                                        settleJob?.cancel()
+                                        settleJob = null
+                                        if (wasSettling) dragOffset.floatValue = settleAnim.value
+                                        dragging = true
+                                    },
                                     onDragStopped = { velocity ->
-                                        if (
-                                            offset.value > with(density) { 96.dp.toPx() } ||
-                                                velocity > 1400
-                                        )
-                                            close()
-                                        else offset.animateTo(0f, LadMotion.defaultSpatial(animations))
+                                        val dismissedOffset = dragOffset.floatValue
+                                        val distThreshold = with(density) { 96.dp.toPx() }
+                                        val velThreshold = with(density) { 520.dp.toPx() }
+                                        val shouldClose =
+                                            velocity >= 0f &&
+                                                (dismissedOffset > distThreshold || velocity > velThreshold)
+                                        settleJob?.cancel()
+                                        settleJob =
+                                            scope.launch {
+                                                settleAnim.snapTo(dismissedOffset)
+                                                dragging = false
+                                                if (shouldClose) {
+                                                    close()
+                                                } else {
+                                                    settleAnim.animateTo(
+                                                        0f,
+                                                        LadMotion.defaultSpatial(animations),
+                                                        initialVelocity = velocity,
+                                                    )
+                                                }
+                                            }
                                     },
                                 ),
                             contentAlignment = Alignment.Center,

@@ -167,6 +167,34 @@ class BitPerfectTest {
     }
 
     @Test
+    fun extremeHiResPaddingCapsTailWithoutOverflowOrOom() {
+        val cap = PcmTrimmer.MAX_TAIL_BYTES.toInt()
+        val trim = PcmTrimmer(frameBytes = 8, delayFrames = 0, paddingFrames = Int.MAX_VALUE)
+
+        val head = ByteArray(cap)
+        for (i in 0 until 16) head[i] = (i + 1).toByte()
+        assertEquals(0, trim.process(ByteBuffer.wrap(head)).remaining())
+
+        val tailChunk = ByteArray(16) { (100 + it).toByte() }
+        val emitted = bytes(trim.process(ByteBuffer.wrap(tailChunk)))
+        assertEquals(16, emitted.size)
+        assertArrayEquals(ByteArray(16) { (it + 1).toByte() }, emitted)
+    }
+
+    @Test
+    fun extremeDelayFramesAndInvalidBoundsDoNotOverflow() {
+        val hugeDelay = PcmTrimmer(frameBytes = 8, delayFrames = Int.MAX_VALUE, paddingFrames = 0)
+        val chunk = ByteBuffer.wrap(ByteArray(32) { it.toByte() })
+        val afterDelay = hugeDelay.process(chunk)
+        assertEquals(0, afterDelay.remaining())
+
+        val negativeInput = ByteBuffer.wrap(byteArrayOf(9, 8, 7, 6))
+        val clamped = PcmTrimmer(frameBytes = 0, delayFrames = -100, paddingFrames = -100)
+        assertSame(negativeInput, clamped.process(negativeInput))
+        assertArrayEquals(byteArrayOf(9, 8, 7, 6), bytes(negativeInput))
+    }
+
+    @Test
     fun floatToIntegerClampsFullScaleAndOutOfRangeWithoutWrapAround() {
         val samples = floatArrayOf(-1.5f, -1.0f, 0f, 1.0f, 1.5f, Float.NaN)
         fun floatBuffer() =

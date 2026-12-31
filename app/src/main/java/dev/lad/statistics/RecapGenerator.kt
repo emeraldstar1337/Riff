@@ -281,11 +281,9 @@ object RecapGenerator {
                 "Solstice",
                 "Drift",
             )
-        val distinctTracks =
-            tracks.distinctBy { it.album to it.artist } +
-                tracks.filterNot { candidate ->
-                    tracks.distinctBy { it.album to it.artist }.any { it.id == candidate.id }
-                }
+        val distinctHead = tracks.distinctBy { it.album to it.artist }
+        val headIds = distinctHead.mapTo(HashSet()) { it.id }
+        val distinctTracks = distinctHead + tracks.filterNot { it.id in headIds }
         val ranks =
             (0..4).map { i ->
                 val t = distinctTracks.getOrNull(i)

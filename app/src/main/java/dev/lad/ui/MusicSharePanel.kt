@@ -49,7 +49,7 @@ internal suspend fun renderMusicCard(
     quote: String,
     story: Boolean,
     accent: Int?,
-    coverShape: String = "soft",
+    coverShape: String = "rounded",
     cardStyle: String = "tinted",
 ): Bitmap =
     withContext(Dispatchers.IO) {
@@ -112,17 +112,26 @@ internal suspend fun renderMusicCard(
                 isLight -> ColorUtils.setAlphaComponent(hslInt(hue, sSat, 0.35f), 42)
                 else -> ColorUtils.setAlphaComponent(hslInt(hue, aSat, 0.82f), 58)
             }
+        fun readableOnLight(h: Float, s: Float, initialL: Float, bg: Int = Color.WHITE): Int {
+            var l = initialL
+            var c = hslInt(h, s, l)
+            while (l > 0.14f && ColorUtils.calculateContrast(c, bg) < 4.6) {
+                l -= 0.03f
+                c = hslInt(h, s, l)
+            }
+            return c
+        }
         val inkPrimary =
             if (isLight) hslInt(hue, (sSat * 0.85f).coerceAtMost(0.42f), 0.12f)
             else hslInt(hue, 0.20f, 0.97f)
         val inkMuted =
-            if (isLight) hslInt(hue, (sSat * 0.60f).coerceAtMost(0.32f), 0.38f)
+            if (isLight) readableOnLight(hue, (sSat * 0.60f).coerceAtMost(0.32f), 0.36f)
             else hslInt(hue, 0.18f, 0.76f)
         val accentPrimary =
-            if (isLight) hslInt(hue, (aSat * 0.88f).coerceIn(0.38f, 0.72f), 0.38f)
+            if (isLight) readableOnLight(hue, (aSat * 0.88f).coerceIn(0.38f, 0.72f), 0.38f)
             else hslInt(hue, aSat, 0.80f)
         val accentSecondary =
-            if (isLight) hslInt(hue2, (aSat * 0.82f).coerceIn(0.34f, 0.68f), 0.42f)
+            if (isLight) readableOnLight(hue2, (aSat * 0.82f).coerceIn(0.34f, 0.68f), 0.40f)
             else hslInt(hue2, (aSat * 0.9f).coerceIn(0.42f, 0.80f), 0.78f)
         val pillBg =
             if (isLight) hslInt(hue, (sSat * 0.85f).coerceAtMost(0.40f), 0.14f)
@@ -406,7 +415,7 @@ internal suspend fun renderMusicCard(
             val albumLayout =
                 albumText?.let { makeLayout(it, 26f, inkMuted, textMaxW, 1, bold = false) }
             val totalCardH =
-                innerPad +
+                (innerPad +
                     artSize +
                     52f +
                     titleLayout.height +
@@ -415,7 +424,8 @@ internal suspend fun renderMusicCard(
                     (albumLayout?.let { 12f + it.height } ?: 0f) +
                     54f +
                     64f +
-                    innerPad
+                    innerPad)
+                    .coerceAtMost(height - 144f)
             val cardTop = ((height - totalCardH) / 2f).coerceAtLeast(72f)
             val cardRect = RectF(cardLeft, cardTop, cardRight, cardTop + totalCardH)
 
@@ -538,6 +548,7 @@ internal fun MusicSharePanel(
     }
     LaunchedEffect(quote, story, cardStyle, quoteResolved) {
         if (!quoteResolved) return@LaunchedEffect
+        error = null
         try {
             image =
                 renderMusicCard(
@@ -563,6 +574,7 @@ internal fun MusicSharePanel(
             if (uri != null && current != null)
                 scope.launch {
                     busy = true
+                    error = null
                     try {
                         withContext(Dispatchers.IO) {
                             context.contentResolver.openOutputStream(uri)?.use {
@@ -611,13 +623,18 @@ internal fun MusicSharePanel(
                 LinearWavyProgressIndicator(Modifier.fillMaxWidth())
             }
             image?.let {
-                Image(
-                    it.asImageBitmap(),
-                    strings[R.string.preview],
-                    Modifier.fillMaxWidth()
-                        .heightIn(max = 380.dp)
-                        .clip(RoundedCornerShape(24.dp)),
-                )
+                Box(
+                    Modifier.fillMaxWidth(),
+                    contentAlignment = androidx.compose.ui.Alignment.Center,
+                ) {
+                    Image(
+                        it.asImageBitmap(),
+                        strings[R.string.preview],
+                        Modifier.heightIn(max = 380.dp)
+                            .aspectRatio(it.width.toFloat() / it.height.coerceAtLeast(1))
+                            .clip(RoundedCornerShape(24.dp)),
+                    )
+                }
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

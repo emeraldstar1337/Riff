@@ -185,54 +185,61 @@ internal fun CoverShapeChoices(
     onSelect: (String) -> Unit,
 ) {
     if (values.isEmpty()) return
-    Row(
+    val rows = remember(values) { if (values.size > 4) values.chunked(3) else listOf(values) }
+    Column(
         Modifier.fillMaxWidth().selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        values.forEachIndexed { index, (value, name) ->
-            val checked = current == value
-            ToggleButton(
-                checked = checked,
-                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 10.dp),
-                onCheckedChange = { onSelect(value) },
-                modifier =
-                    Modifier.weight(1f)
-                        .defaultMinSize(minWidth = 1.dp, minHeight = 68.dp)
-                        .semantics {
-                            role = Role.RadioButton
-                            selected = checked
-                        },
-                shapes =
-                    when {
-                        values.size == 1 -> ToggleButtonDefaults.shapes()
-                        index == 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                        index == values.lastIndex ->
-                            ButtonGroupDefaults.connectedTrailingButtonShapes()
-                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                    },
+        rows.forEach { rowValues ->
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(
-                        Modifier.size(24.dp)
-                            .clip(coverClipShape(value, 6))
-                            .background(
-                                LocalContentColor.current.copy(
-                                    alpha = if (checked) 0.94f else 0.62f
-                                )
+                rowValues.forEachIndexed { index, (value, name) ->
+                    val checked = current == value
+                    ToggleButton(
+                        checked = checked,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+                        onCheckedChange = { onSelect(value) },
+                        modifier =
+                            Modifier.weight(1f)
+                                .defaultMinSize(minWidth = 1.dp, minHeight = 68.dp)
+                                .semantics {
+                                    role = Role.RadioButton
+                                    selected = checked
+                                },
+                        shapes =
+                            when {
+                                rowValues.size == 1 -> ToggleButtonDefaults.shapes()
+                                index == 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                index == rowValues.lastIndex ->
+                                    ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                            },
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                Modifier.size(24.dp)
+                                    .clip(coverClipShape(value, 6))
+                                    .background(
+                                        LocalContentColor.current.copy(
+                                            alpha = if (checked) 0.94f else 0.62f
+                                        )
+                                    )
                             )
-                    )
-                    Text(
-                        name,
-                        fontSize = 10.sp,
-                        lineHeight = 12.sp,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                            Text(
+                                name,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -296,7 +303,7 @@ internal fun PlayPauseMorphPreview(
                     Icons.Default.Album,
                     null,
                     Modifier.size(30.dp),
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -351,6 +358,7 @@ internal fun SettingsSlider(
     range: ClosedFloatingPointRange<Float>,
     steps: Int = 0,
     enabled: Boolean = true,
+    formatDraft: ((Float) -> String)? = null,
     onSave: (Float) -> Unit,
 ) {
     val strings = rememberText()
@@ -365,7 +373,8 @@ internal fun SettingsSlider(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    if (draft == value) summary else strings.format(R.string.decimal_two, draft),
+                    if (draft == value) summary
+                    else formatDraft?.invoke(draft) ?: strings.format(R.string.decimal_two, draft),
                     color = MaterialTheme.colorScheme.primary,
                     style = MaterialTheme.typography.labelLarge,
                 )
@@ -512,7 +521,9 @@ internal fun StyleChoice(
                     Text(
                         description,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color =
+                            if (selected) contentColor.copy(alpha = 0.80f)
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
             }
             Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
@@ -703,6 +714,7 @@ internal fun NavigationPreview(selected: List<String>, names: Map<String, String
                     selected.forEachIndexed { index, key ->
                         val active = index == 0
                         Column(
+                            Modifier.weight(1f),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
@@ -729,6 +741,7 @@ internal fun NavigationPreview(selected: List<String>, names: Map<String, String
                                     if (active) MaterialTheme.colorScheme.secondary
                                     else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }

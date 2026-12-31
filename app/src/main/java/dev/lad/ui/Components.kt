@@ -18,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -54,7 +55,13 @@ internal fun coverClipShape(coverShape: String, round: Int = 20): Shape =
     }
 
 @Composable
-fun Artwork(uri: String?, title: String, modifier: Modifier = Modifier, round: Int = 20) {
+fun Artwork(
+    uri: String?,
+    title: String,
+    modifier: Modifier = Modifier,
+    round: Int = 20,
+    shapeOverride: Shape? = null,
+) {
     val strings = rememberText()
     var loaded by remember(uri) { mutableStateOf(false) }
     val ready = LocalReadyArtwork.current?.takeIf { it.uri == uri }
@@ -62,8 +69,9 @@ fun Artwork(uri: String?, title: String, modifier: Modifier = Modifier, round: I
     val style = LocalLadSettings.current
     val morphedShape = LocalCoverMorphShape.current
     val clipShape =
-        if (LocalReadyArtwork.current != null && style.vinyl) CircleShape
-        else morphedShape ?: coverClipShape(style.coverShape, round)
+        shapeOverride
+            ?: if (LocalReadyArtwork.current != null && style.vinyl) CircleShape
+            else morphedShape ?: coverClipShape(style.coverShape, round)
     Box(
         modifier.clip(clipShape),
         contentAlignment = Alignment.Center,
@@ -93,48 +101,54 @@ fun Artwork(uri: String?, title: String, modifier: Modifier = Modifier, round: I
 @Composable
 private fun ArtworkPlaceholder() {
     val scheme = MaterialTheme.colorScheme
-    Canvas(Modifier.fillMaxSize().testTag("artwork-placeholder")) {
-        val side = size.minDimension
-        drawRect(
-            Brush.linearGradient(
-                listOf(
-                    scheme.primaryContainer,
-                    scheme.surfaceContainerHigh,
-                    scheme.tertiaryContainer,
-                ),
-                end = Offset(size.width, size.height),
-            )
-        )
-        drawRect(
-            Brush.radialGradient(
-                listOf(scheme.primary.copy(alpha = 0.28f), Color.Transparent),
-                center = Offset(size.width * 0.8f, size.height * 0.18f),
-                radius = side * 0.9f,
-            )
-        )
-        val centre = Offset(size.width * 0.5f, size.height * 0.5f)
-        drawCircle(scheme.onSurface.copy(alpha = 0.10f), side * 0.32f, centre)
-        listOf(0.23f, 0.27f, 0.31f).forEach { r ->
-            drawCircle(
-                scheme.onSurface.copy(alpha = 0.16f),
-                side * r,
-                centre,
-                style = Stroke(side * 0.005f),
-            )
+    Box(
+        Modifier.fillMaxSize().testTag("artwork-placeholder").drawWithCache {
+            val side = size.minDimension
+            val bgGrad =
+                Brush.linearGradient(
+                    listOf(
+                        scheme.primaryContainer,
+                        scheme.surfaceContainerHigh,
+                        scheme.tertiaryContainer,
+                    ),
+                    end = Offset(size.width, size.height),
+                )
+            val radGrad =
+                Brush.radialGradient(
+                    listOf(scheme.primary.copy(alpha = 0.28f), Color.Transparent),
+                    center = Offset(size.width * 0.8f, size.height * 0.18f),
+                    radius = (side * 0.9f).coerceAtLeast(1f),
+                )
+            val centre = Offset(size.width * 0.5f, size.height * 0.5f)
+            val ringStroke = Stroke(side * 0.005f)
+            val arcStroke = Stroke(side * 0.015f, cap = StrokeCap.Round)
+            val arcTopLeft = Offset(centre.x - side * 0.285f, centre.y - side * 0.285f)
+            val arcSize = androidx.compose.ui.geometry.Size(side * 0.57f, side * 0.57f)
+            val ringRadii = floatArrayOf(side * 0.23f, side * 0.27f, side * 0.31f)
+            val ringColor = scheme.onSurface.copy(alpha = 0.16f)
+            val discColor = scheme.onSurface.copy(alpha = 0.10f)
+            val arcColor = scheme.onSurface.copy(alpha = 0.28f)
+            onDrawBehind {
+                drawRect(bgGrad)
+                drawRect(radGrad)
+                drawCircle(discColor, side * 0.32f, centre)
+                for (r in ringRadii) {
+                    drawCircle(ringColor, r, centre, style = ringStroke)
+                }
+                drawCircle(scheme.primary, side * 0.10f, centre)
+                drawCircle(scheme.onPrimary, side * 0.024f, centre)
+                drawArc(
+                    arcColor,
+                    218f,
+                    50f,
+                    false,
+                    topLeft = arcTopLeft,
+                    size = arcSize,
+                    style = arcStroke,
+                )
+            }
         }
-        drawCircle(scheme.primary, side * 0.10f, centre)
-        drawCircle(scheme.onPrimary, side * 0.024f, centre)
-
-        drawArc(
-            scheme.onSurface.copy(alpha = 0.28f),
-            218f,
-            50f,
-            false,
-            topLeft = Offset(centre.x - side * 0.285f, centre.y - side * 0.285f),
-            size = androidx.compose.ui.geometry.Size(side * 0.57f, side * 0.57f),
-            style = Stroke(side * 0.015f, cap = StrokeCap.Round),
-        )
-    }
+    )
 }
 
 @Composable

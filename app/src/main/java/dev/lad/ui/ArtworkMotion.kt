@@ -53,7 +53,6 @@ internal fun ArtworkMotion(
                         ImageRequest.Builder(context)
                             .data(uri)
                             .size(edge)
-                            .allowHardware(false)
                             .build()
                     )
                     .drawable
@@ -104,7 +103,9 @@ internal fun ArtworkMotion(
                     "none" -> EnterTransition.None.togetherWith(ExitTransition.None)
                     else ->
                         (fadeIn(fadeSpec) + slideInHorizontally(slideSpec) { it * sign / 12 })
-                            .togetherWith(ExitTransition.None)
+                            .togetherWith(
+                                if (settings.coverMorph) fadeOut(fadeSpec) else ExitTransition.None
+                            )
                 }
                 .apply { targetContentZIndex = targetState.sequence.toFloat() }
                 .using(SizeTransform(clip = false))

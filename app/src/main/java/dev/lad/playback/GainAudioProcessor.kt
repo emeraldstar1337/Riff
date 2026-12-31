@@ -17,6 +17,8 @@ class GainAudioProcessor : BaseAudioProcessor() {
     var onLevels: ((List<Float>) -> Unit)? = null
     @Volatile var meterEnabled = false
     private var published = 0L
+    private var smoothedGain = 1f
+    private var gainInitialized = false
     private val levels = FloatArray(24)
     private val counts = IntArray(24)
 
@@ -31,11 +33,15 @@ class GainAudioProcessor : BaseAudioProcessor() {
 
     override fun onFlush() {
         dsp.reset()
+        smoothedGain = gain
+        gainInitialized = true
     }
 
     override fun onReset() {
         dsp.reset()
         published = 0L
+        smoothedGain = 1f
+        gainInitialized = false
         levels.fill(0f)
         counts.fill(0)
     }
@@ -56,10 +62,19 @@ class GainAudioProcessor : BaseAudioProcessor() {
         val total = input.remaining() / step
         val now = System.nanoTime()
         val measure = meterEnabled && now - published >= 100_000_000
-        val bufferGain = gain
+        val targetGain = gain
+        if (!gainInitialized) {
+            smoothedGain = targetGain
+            gainInitialized = true
+        }
+        val rampStep = 1f / (inputAudioFormat.sampleRate.coerceAtLeast(8000) * 0.012f)
         dsp.beginBuffer()
-        val neutral = dsp.profile.isNeutral && bufferGain == 1f
+        val neutral =
+            dsp.profile.isNeutral &&
+                targetGain == 1f &&
+                abs(smoothedGain - 1f) < 1e-5f
         if (neutral && !measure) {
+            smoothedGain = 1f
             output.put(input)
             output.flip()
             return
@@ -69,12 +84,20 @@ class GainAudioProcessor : BaseAudioProcessor() {
             counts.fill(0)
         }
         var n = 0
+        var activeGain = smoothedGain
         while (input.remaining() >= step) {
+            val channel = n % channels
+            if (channel == 0 && activeGain != targetGain) {
+                val diff = targetGain - activeGain
+                activeGain =
+                    if (abs(diff) <= rampStep) targetGain
+                    else activeGain + sign(diff) * rampStep
+            }
             val raw = if (floating) 0.toShort() else input.short
             val sample = if (floating) input.float else raw / 32768f
             val value =
                 if (neutral) sample
-                else dsp.samplePrepared(sample * bufferGain, n % channels)
+                else dsp.samplePrepared(sample * activeGain, channel)
             if (floating) output.putFloat(value)
             else
                 output.putShort(
@@ -87,6 +110,7 @@ class GainAudioProcessor : BaseAudioProcessor() {
             }
             n++
         }
+        smoothedGain = activeGain
         output.flip()
         if (measure) {
             published = now

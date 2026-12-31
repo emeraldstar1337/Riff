@@ -59,7 +59,13 @@ internal fun ArtistPortrait(
                 else Modifier
             )
     ) {
-        Artwork(fallbackArtwork ?: tracks.firstOrNull()?.artwork, name, Modifier.fillMaxSize(), round)
+        Artwork(
+            fallbackArtwork ?: tracks.firstOrNull()?.artwork,
+            name,
+            Modifier.fillMaxSize(),
+            round,
+            shapeOverride = clipShape,
+        )
         photo?.let {
             AsyncImage(
                 model =

@@ -34,6 +34,7 @@ class BitPerfectAudioSink(
     private var listener: AudioSink.Listener? = null
     private var sourceEncoding: PcmEncoding? = null
     private var sourceFormat: Format? = null
+    private val sourceQueue = ArrayDeque<Format>()
     private val converter = PcmConverter()
     private var trimmer: PcmTrimmer? = null
     private var queued: ByteBuffer? = null
@@ -51,8 +52,53 @@ class BitPerfectAudioSink(
     private var bufferSize = 0
 
     fun setSource(format: Format) {
-        sourceFormat = format
-        sourceEncoding = PcmEncoding.from(format.pcmEncoding)
+        if (sourceQueue.size >= 8) sourceQueue.removeFirst()
+        sourceQueue.addLast(format)
+        if (sourceFormat == null) {
+            sourceFormat = format
+            sourceEncoding = PcmEncoding.from(format.pcmEncoding)
+        }
+    }
+
+    private fun resolveSourceFor(format: Format): Pair<Format?, PcmEncoding?> {
+        val exactQueued =
+            sourceQueue.firstOrNull {
+                it.sampleRate == format.sampleRate && it.channelCount == format.channelCount
+            }
+        if (exactQueued != null) return exactQueued to PcmEncoding.from(exactQueued.pcmEncoding)
+        val currentMatches =
+            sourceFormat != null &&
+                sourceFormat?.sampleRate == format.sampleRate &&
+                sourceFormat?.channelCount == format.channelCount
+        if (currentMatches) return sourceFormat to sourceEncoding
+        val fallback = sourceQueue.firstOrNull()
+        return if (fallback != null) fallback to PcmEncoding.from(fallback.pcmEncoding)
+        else sourceFormat to sourceEncoding
+    }
+
+    private fun consumeSourceFor(format: Format) {
+        val matchIdx =
+            sourceQueue.indexOfFirst {
+                it.sampleRate == format.sampleRate && it.channelCount == format.channelCount
+            }
+        val currentMatches =
+            sourceFormat != null &&
+                sourceFormat?.sampleRate == format.sampleRate &&
+                sourceFormat?.channelCount == format.channelCount
+        val picked =
+            when {
+                matchIdx >= 0 -> {
+                    repeat(matchIdx) { sourceQueue.removeFirst() }
+                    sourceQueue.removeFirst()
+                }
+                currentMatches -> null
+                sourceQueue.isNotEmpty() -> sourceQueue.removeFirst()
+                else -> null
+            }
+        if (picked != null) {
+            sourceFormat = picked
+            sourceEncoding = PcmEncoding.from(picked.pcmEncoding)
+        }
     }
 
     override fun setListener(value: AudioSink.Listener) {
@@ -60,11 +106,15 @@ class BitPerfectAudioSink(
         super.setListener(value)
     }
 
-    private fun plan(format: Format): PcmPlan? {
+    private fun plan(format: Format, consumeSource: Boolean = false): PcmPlan? {
         if (!enabled() || format.sampleMimeType != MimeTypes.AUDIO_RAW) return null
         val encoding = PcmEncoding.from(format.pcmEncoding) ?: return null
-        val source =
-            if (sourceFormat?.sampleMimeType == MimeTypes.AUDIO_RAW) encoding else sourceEncoding
+        val (srcFmt, srcEnc) =
+            if (consumeSource) {
+                consumeSourceFor(format)
+                sourceFormat to sourceEncoding
+            } else resolveSourceFor(format)
+        val source = if (srcFmt?.sampleMimeType == MimeTypes.AUDIO_RAW) encoding else srcEnc
         return usb.plan(PcmFormat(format.sampleRate, format.channelCount, encoding), source)
     }
 
@@ -78,15 +128,21 @@ class BitPerfectAudioSink(
     override fun configure(format: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
         val mappingIsIdentity =
             outputChannels == null || outputChannels.withIndex().all { it.index == it.value }
+        val maxFrames = format.sampleRate.coerceAtLeast(0).toLong() * 10L
+        val resolvedPlan = if (mappingIsIdentity) plan(format, consumeSource = true) else null
+        val frameBytes =
+            resolvedPlan?.output?.let { it.channels.toLong() * it.encoding.bytes } ?: 0L
+        val paddingBytes = format.encoderPadding.toLong() * frameBytes
         val trimmingIsValid =
-            format.encoderDelay in 0..format.sampleRate * 10 &&
-                format.encoderPadding in 0..format.sampleRate * 10
+            format.encoderDelay.toLong() in 0L..maxFrames &&
+                format.encoderPadding.toLong() in 0L..maxFrames &&
+                paddingBytes in 0L..PcmTrimmer.MAX_TAIL_BYTES
         val next =
             Configuration(
                 format,
                 specifiedBufferSize,
                 outputChannels,
-                if (mappingIsIdentity && trimmingIsValid) plan(format) else null,
+                if (mappingIsIdentity && trimmingIsValid) resolvedPlan else null,
             )
         if ((directMode || next.plan != null) && hasPendingData()) {
             pending = next
@@ -161,6 +217,7 @@ class BitPerfectAudioSink(
 
     private fun fallBack(config: Configuration): Boolean {
         usb.reject()
+        configuration = config.copy(plan = null)
         directMode = false
         super.configure(config.format, config.size, config.channels)
         if (playing) super.play()
@@ -323,16 +380,24 @@ class BitPerfectAudioSink(
 
     override fun flush() {
         releaseDirect()
-        pending?.let { configuration = it }
-        pending = null
-        directMode = configuration?.plan != null
         super.flush()
+        val next = pending
+        pending = null
+        if (next != null) {
+            install(next)
+        } else {
+            sourceQueue.clear()
+            directMode = configuration?.plan != null
+        }
     }
 
     override fun reset() {
         releaseDirect()
         configuration = null
         pending = null
+        sourceQueue.clear()
+        sourceFormat = null
+        sourceEncoding = null
         directMode = false
         super.reset()
     }

@@ -123,6 +123,7 @@ class LibraryStateHolder(
 
     fun hide(track: Track) {
         scope.launch {
+            val existingCover = music.dao.edit(track.id)?.cover
             music.edit(
                 track,
                 TrackEdit(
@@ -132,7 +133,7 @@ class LibraryStateHolder(
                     track.album,
                     track.year,
                     track.genre,
-                    track.customArtwork,
+                    existingCover,
                     hidden = true,
                 ),
             )

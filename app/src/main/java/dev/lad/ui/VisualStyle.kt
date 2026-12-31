@@ -40,48 +40,60 @@ val AccentColors =
         "amber" to Color(0xFF956000),
     )
 
-private val paletteCache = object : android.util.LruCache<String, Color?>(96) {}
+private val paletteCache = object : android.util.LruCache<String, Color>(96) {}
 
 @Composable
 fun artworkSeed(uri: String?, enabled: Boolean): Color? {
     val context = LocalContext.current
+    val initial =
+        remember(uri, enabled) {
+            if (!enabled || uri.isNullOrBlank()) null
+            else paletteCache.get(uri)?.takeUnless { it == Color.Unspecified }
+        }
     val seed by
-        produceState<Color?>(null, uri, enabled) {
-            if (!enabled) value = null
-            if (enabled && !uri.isNullOrBlank())
-                value =
-                    withContext(Dispatchers.IO) {
-                        paletteCache.get(uri)?.let {
-                            return@withContext it
-                        }
-                        attempt {
-                                val result =
-                                    context.imageLoader.execute(
-                                        ImageRequest.Builder(context)
-                                            .data(uri)
-                                            .size(128)
-                                            .allowHardware(false)
-                                            .build()
-                                    )
-                                val bitmap =
-                                    (result.drawable as? BitmapDrawable)?.bitmap
-                                        ?: return@attempt null
-                                val pixels = IntArray(bitmap.width * bitmap.height)
-                                bitmap.getPixels(
-                                    pixels,
-                                    0,
-                                    bitmap.width,
-                                    0,
-                                    0,
-                                    bitmap.width,
-                                    bitmap.height,
-                                )
-                                CoverPalette.seed(pixels)?.let {
-                                    Color(it).also { color -> paletteCache.put(uri, color) }
-                                }
+        produceState(initial, uri, enabled) {
+            if (!enabled || uri.isNullOrBlank()) {
+                value = null
+            } else {
+                val cached = paletteCache.get(uri)
+                if (cached != null) {
+                    value = cached.takeUnless { it == Color.Unspecified }
+                } else {
+                    value =
+                        withContext(Dispatchers.IO) {
+                            paletteCache.get(uri)?.let {
+                                return@withContext it.takeUnless { c -> c == Color.Unspecified }
                             }
-                            .getOrNull()
-                    }
+                            attempt {
+                                    val result =
+                                        context.imageLoader.execute(
+                                            ImageRequest.Builder(context)
+                                                .data(uri)
+                                                .size(128)
+                                                .allowHardware(false)
+                                                .build()
+                                        )
+                                    val bitmap =
+                                        (result.drawable as? BitmapDrawable)?.bitmap
+                                            ?: return@attempt null
+                                    val pixels = IntArray(bitmap.width * bitmap.height)
+                                    bitmap.getPixels(
+                                        pixels,
+                                        0,
+                                        bitmap.width,
+                                        0,
+                                        0,
+                                        bitmap.width,
+                                        bitmap.height,
+                                    )
+                                    val resolved = CoverPalette.seed(pixels)?.let { Color(it) }
+                                    paletteCache.put(uri, resolved ?: Color.Unspecified)
+                                    resolved
+                                }
+                                .getOrNull()
+                        }
+                }
+            }
         }
     return seed
 }
@@ -304,6 +316,12 @@ fun AmbientBackdrop(
     val saturation = settings.glowSaturation.coerceIn(0f, 1f)
     val strength = settings.glowStrength.coerceIn(0f, 1.8f)
     val radius = settings.glowRadius.coerceIn(0.5f, 1.6f)
+    val glowShapesEnabled = settings.glowShapes
+    val shapeType = settings.shapeType
+    val shapeScale = settings.shapeScale.coerceIn(0.5f, 1.6f)
+    val shapeOpacity = settings.shapeOpacity
+    // Mutable draw-phase cache so 120Hz animation allocates zero Brush/Array/List/HSL objects per frame.
+    val brushCache = remember { AmbientBrushCache() }
     Box(modifier) {
         Box(
             Modifier.matchParentSize().drawWithCache {
@@ -329,9 +347,9 @@ fun AmbientBackdrop(
 
                 // 4 curated M3 Expressive depth-layered shapes framing the hero cover artwork
                 val shapeSpecs =
-                    if (enabled && settings.glowShapes) {
+                    if (enabled && glowShapesEnabled) {
                         val kinds =
-                            when (settings.shapeType) {
+                            when (shapeType) {
                                 "circle" -> listOf("circle", "circle", "circle", "circle")
                                 "flower" -> listOf("flower", "flower", "flower", "flower")
                                 "pebble" -> listOf("pebble", "squircle", "pebble", "squircle")
@@ -345,9 +363,8 @@ fun AmbientBackdrop(
                                 Offset(size.width * 0.87f, size.height * 0.54f),
                                 Offset(size.width * 0.14f, size.height * 0.50f),
                             )
-                        val scale = settings.shapeScale.coerceIn(0.5f, 1.6f)
                         kinds.indices.map { i ->
-                            val r = size.minDimension * radii[i] * scale
+                            val r = size.minDimension * radii[i] * shapeScale
                             AmbientShapeSpec(
                                 path = buildSilhouettePath(kinds[i], r),
                                 anchor = anchors[i],
@@ -362,6 +379,7 @@ fun AmbientBackdrop(
 
                 val baseHeroRadius = (size.minDimension * 0.95f * radius).coerceAtLeast(1f)
                 val baseAccentRadius = (size.minDimension * 0.78f * radius).coerceAtLeast(1f)
+                val baseTertRadius = (baseAccentRadius * 0.92f).coerceAtLeast(1f)
 
                 onDrawBehind {
                     val surface = animatedSurface.value
@@ -370,102 +388,66 @@ fun AmbientBackdrop(
 
                     val currentSeed = animatedSeed.value
                     val dark = surface.luminance() < 0.4f
-                    val lum = currentSeed.luminance()
-                    val primaryTint = lerp(Color(lum, lum, lum, 1f), currentSeed, saturation)
-                    val secondaryTint =
-                        lerp(
-                            Color(lum, lum, lum, 1f),
-                            shiftHue(currentSeed, 28f, 0.92f),
-                            saturation,
-                        )
-                    val tertiaryTint =
-                        lerp(
-                            Color(lum, lum, lum, 1f),
-                            shiftHue(currentSeed, -34f, 0.88f),
-                            saturation,
-                        )
-
                     val glow = ((if (dark) 0.62f else 0.28f) * strength).coerceAtMost(0.92f)
+                    brushCache.update(
+                        surface = surface,
+                        seed = currentSeed,
+                        dark = dark,
+                        saturation = saturation,
+                        glow = glow,
+                        heroRadius = baseHeroRadius,
+                        accentRadius = baseAccentRadius,
+                        tertRadius = baseTertRadius,
+                        height = size.height,
+                    )
+
                     val phase = motion.doubleValue
 
                     // Layer 1: Primary hero cover halo breathing softly behind the artwork
                     val heroBreath = (1.0 + sin(phase * 1.2) * 0.06).toFloat()
-                    val heroCenter =
-                        Offset(
-                            size.width * (0.50 + sin(phase * 0.7) * 0.055).toFloat(),
-                            size.height * (0.33 + cos(phase * 0.5) * 0.030).toFloat(),
+                    val heroX = size.width * (0.50 + sin(phase * 0.7) * 0.055).toFloat()
+                    val heroY = size.height * (0.33 + cos(phase * 0.5) * 0.030).toFloat()
+                    withTransform({
+                        translate(heroX, heroY)
+                        scale(heroBreath, heroBreath, Offset.Zero)
+                    }) {
+                        drawCircle(
+                            brush = brushCache.heroBrush!!,
+                            radius = baseHeroRadius,
+                            center = Offset.Zero,
                         )
-                    drawRect(
-                        Brush.radialGradient(
-                            colorStops =
-                                arrayOf(
-                                    0.00f to primaryTint.copy(alpha = glow),
-                                    0.38f to primaryTint.copy(alpha = glow * 0.56f),
-                                    0.72f to primaryTint.copy(alpha = glow * 0.16f),
-                                    1.00f to Color.Transparent,
-                                ),
-                            center = heroCenter,
-                            radius = (baseHeroRadius * heroBreath).coerceAtLeast(1f),
-                        )
-                    )
+                    }
 
                     // Layer 2: Warm-shifted secondary harmonic bloom orbiting upper-right
-                    val secCenter =
-                        Offset(
-                            size.width * (0.82 + cos(phase * 0.9) * 0.11).toFloat(),
-                            size.height * (0.21 + sin(phase * 0.65) * 0.06).toFloat(),
-                        )
-                    drawRect(
-                        Brush.radialGradient(
-                            colorStops =
-                                arrayOf(
-                                    0.00f to secondaryTint.copy(alpha = glow * 0.64f),
-                                    0.52f to secondaryTint.copy(alpha = glow * 0.22f),
-                                    1.00f to Color.Transparent,
-                                ),
-                            center = secCenter,
+                    val secX = size.width * (0.82 + cos(phase * 0.9) * 0.11).toFloat()
+                    val secY = size.height * (0.21 + sin(phase * 0.65) * 0.06).toFloat()
+                    withTransform({ translate(secX, secY) }) {
+                        drawCircle(
+                            brush = brushCache.secBrush!!,
                             radius = baseAccentRadius,
+                            center = Offset.Zero,
                         )
-                    )
+                    }
 
                     // Layer 3: Cool-shifted tertiary bloom countering on lower-left
-                    val tertCenter =
-                        Offset(
-                            size.width * (0.17 + sin(phase * 0.85 + 1.4) * 0.10).toFloat(),
-                            size.height * (0.49 + cos(phase * 0.6 + 0.8) * 0.055).toFloat(),
+                    val tertX = size.width * (0.17 + sin(phase * 0.85 + 1.4) * 0.10).toFloat()
+                    val tertY = size.height * (0.49 + cos(phase * 0.6 + 0.8) * 0.055).toFloat()
+                    withTransform({ translate(tertX, tertY) }) {
+                        drawCircle(
+                            brush = brushCache.tertBrush!!,
+                            radius = baseTertRadius,
+                            center = Offset.Zero,
                         )
-                    drawRect(
-                        Brush.radialGradient(
-                            colorStops =
-                                arrayOf(
-                                    0.00f to tertiaryTint.copy(alpha = glow * 0.54f),
-                                    0.50f to tertiaryTint.copy(alpha = glow * 0.18f),
-                                    1.00f to Color.Transparent,
-                                ),
-                            center = tertCenter,
-                            radius = (baseAccentRadius * 0.92f).coerceAtLeast(1f),
-                        )
-                    )
+                    }
 
                     // Layer 4: Crisp, flat chromatic M3 Expressive silhouettes (no glass/frosted rim)
                     if (shapeSpecs.isNotEmpty()) {
-                        fun richRoleColor(baseTint: Color): Color {
-                            val lifted =
-                                if (dark) lerp(baseTint, Color.White, 0.08f)
-                                else lerp(baseTint, Color.Black, 0.06f)
-                            return shiftHue(lifted, 0f, saturationScale = 1.18f)
-                        }
-                        val roleTints =
-                            listOf(
-                                richRoleColor(primaryTint),
-                                richRoleColor(tertiaryTint),
-                                richRoleColor(secondaryTint),
-                            )
                         val baseShapeAlpha =
-                            (settings.shapeOpacity * (if (dark) 1.15f else 0.95f))
-                                .coerceIn(0.04f, 0.28f)
+                            (shapeOpacity * (if (dark) 1.15f else 0.95f)).coerceIn(0.04f, 0.28f)
+                        val roleTints = brushCache.roleTints
 
-                        shapeSpecs.forEachIndexed { i, spec ->
+                        for (i in shapeSpecs.indices) {
+                            val spec = shapeSpecs[i]
                             val tint = roleTints[spec.role]
                             val p = phase * spec.speedMultiplier.toDouble()
                             val driftX = (sin(p + i * 1.7) * size.width * 0.045).toFloat()
@@ -492,21 +474,131 @@ fun AmbientBackdrop(
                     }
 
                     // Layer 5: Gentle bottom vignette so player controls & lyrics remain razor-legible
-                    drawRect(
-                        Brush.verticalGradient(
-                            colorStops =
-                                arrayOf(
-                                    0.00f to surface.copy(alpha = 0.08f),
-                                    0.58f to Color.Transparent,
-                                    0.86f to surface.copy(alpha = if (dark) 0.52f else 0.36f),
-                                    1.00f to surface.copy(alpha = if (dark) 0.78f else 0.58f),
-                                )
-                        )
-                    )
+                    drawRect(brushCache.vignetteBrush!!)
                 }
             }
         )
         content()
+    }
+}
+
+private class AmbientBrushCache {
+    private var cachedSurface: Color = Color.Unspecified
+    private var cachedVignetteDark: Boolean = false
+    private var cachedSeed: Color = Color.Unspecified
+    private var cachedGlowDark: Boolean = false
+    private var cachedSat: Float = -1f
+    private var cachedGlow: Float = -1f
+    private var cachedHeroR: Float = -1f
+    private var cachedAccentR: Float = -1f
+    private var cachedHeight: Float = -1f
+
+    var heroBrush: Brush? = null
+    var secBrush: Brush? = null
+    var tertBrush: Brush? = null
+    var vignetteBrush: Brush? = null
+    var roleTints: Array<Color> = arrayOf(Color.White, Color.White, Color.White)
+
+    fun update(
+        surface: Color,
+        seed: Color,
+        dark: Boolean,
+        saturation: Float,
+        glow: Float,
+        heroRadius: Float,
+        accentRadius: Float,
+        tertRadius: Float,
+        height: Float,
+    ) {
+        val vignetteChanged =
+            vignetteBrush == null ||
+                surface != cachedSurface ||
+                dark != cachedVignetteDark ||
+                height != cachedHeight
+        if (vignetteChanged) {
+            vignetteBrush =
+                Brush.verticalGradient(
+                    colorStops =
+                        arrayOf(
+                            0.00f to surface.copy(alpha = 0.08f),
+                            0.58f to Color.Transparent,
+                            0.86f to surface.copy(alpha = if (dark) 0.52f else 0.36f),
+                            1.00f to surface.copy(alpha = if (dark) 0.78f else 0.58f),
+                        ),
+                    startY = 0f,
+                    endY = height.coerceAtLeast(1f),
+                )
+            cachedSurface = surface
+            cachedVignetteDark = dark
+            cachedHeight = height
+        }
+        val glowChanged =
+            heroBrush == null ||
+                seed != cachedSeed ||
+                dark != cachedGlowDark ||
+                saturation != cachedSat ||
+                glow != cachedGlow ||
+                heroRadius != cachedHeroR ||
+                accentRadius != cachedAccentR
+        if (glowChanged) {
+            val lum = seed.luminance()
+            val grey = Color(lum, lum, lum, 1f)
+            val primaryTint = lerp(grey, seed, saturation)
+            val secondaryTint = lerp(grey, shiftHue(seed, 28f, 0.92f), saturation)
+            val tertiaryTint = lerp(grey, shiftHue(seed, -34f, 0.88f), saturation)
+            heroBrush =
+                Brush.radialGradient(
+                    colorStops =
+                        arrayOf(
+                            0.00f to primaryTint.copy(alpha = glow),
+                            0.38f to primaryTint.copy(alpha = glow * 0.56f),
+                            0.72f to primaryTint.copy(alpha = glow * 0.16f),
+                            1.00f to Color.Transparent,
+                        ),
+                    center = Offset.Zero,
+                    radius = heroRadius,
+                )
+            secBrush =
+                Brush.radialGradient(
+                    colorStops =
+                        arrayOf(
+                            0.00f to secondaryTint.copy(alpha = glow * 0.64f),
+                            0.52f to secondaryTint.copy(alpha = glow * 0.22f),
+                            1.00f to Color.Transparent,
+                        ),
+                    center = Offset.Zero,
+                    radius = accentRadius,
+                )
+            tertBrush =
+                Brush.radialGradient(
+                    colorStops =
+                        arrayOf(
+                            0.00f to tertiaryTint.copy(alpha = glow * 0.54f),
+                            0.50f to tertiaryTint.copy(alpha = glow * 0.18f),
+                            1.00f to Color.Transparent,
+                        ),
+                    center = Offset.Zero,
+                    radius = tertRadius,
+                )
+            fun richRoleColor(baseTint: Color): Color {
+                val lifted =
+                    if (dark) lerp(baseTint, Color.White, 0.08f)
+                    else lerp(baseTint, Color.Black, 0.06f)
+                return shiftHue(lifted, 0f, saturationScale = 1.18f)
+            }
+            roleTints =
+                arrayOf(
+                    richRoleColor(primaryTint),
+                    richRoleColor(tertiaryTint),
+                    richRoleColor(secondaryTint),
+                )
+            cachedSeed = seed
+            cachedGlowDark = dark
+            cachedSat = saturation
+            cachedGlow = glow
+            cachedHeroR = heroRadius
+            cachedAccentR = accentRadius
+        }
     }
 }
 

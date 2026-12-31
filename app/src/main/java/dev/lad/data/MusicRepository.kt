@@ -117,8 +117,7 @@ class MusicRepository(private val context: Context, private val db: LadDatabase)
                                     },
                                     number(MediaStore.Audio.Media.ALBUM_ID),
                                     number(MediaStore.Audio.Media.DURATION),
-                                    number(MediaStore.Audio.Media.TRACK).toInt().coerceAtLeast(0) %
-                                        1000,
+                                    number(MediaStore.Audio.Media.TRACK).toInt().coerceAtLeast(0),
                                     number(MediaStore.Audio.Media.YEAR).toInt(),
                                     if (Build.VERSION.SDK_INT >= 30)
                                         string(MediaStore.Audio.Media.GENRE)
@@ -211,18 +210,25 @@ class MusicRepository(private val context: Context, private val db: LadDatabase)
 
     suspend fun edit(track: Track, edit: TrackEdit) =
         db.withTransaction {
-            dao.saveEdit(edit)
+            val existingEditCover = dao.edit(track.id)?.cover
+            val albumCover = dao.albumCovers().firstOrNull { it.albumId == track.albumId }?.uri
+            val resolvedEdit =
+                if (edit.cover == null) edit.copy(cover = existingEditCover)
+                else if (edit.cover == albumCover && existingEditCover == null)
+                    edit.copy(cover = null)
+                else edit
+            dao.saveEdit(resolvedEdit)
             val latest = dao.track(track.id) ?: track
             dao.upsertTracks(
                 listOf(
                     latest.copy(
-                        title = edit.title,
-                        artist = edit.artist,
-                        album = edit.album,
-                        year = edit.year,
-                        genre = edit.genre,
-                        customArtwork = edit.cover ?: latest.customArtwork,
-                        available = !edit.hidden,
+                        title = resolvedEdit.title,
+                        artist = resolvedEdit.artist,
+                        album = resolvedEdit.album,
+                        year = resolvedEdit.year,
+                        genre = resolvedEdit.genre,
+                        customArtwork = resolvedEdit.cover ?: albumCover ?: latest.customArtwork,
+                        available = !resolvedEdit.hidden,
                     )
                 )
             )

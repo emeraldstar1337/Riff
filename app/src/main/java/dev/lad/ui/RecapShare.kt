@@ -5,12 +5,17 @@ package dev.lad.ui
 import android.content.Intent
 import android.graphics.*
 import android.graphics.drawable.BitmapDrawable
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextUtils
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
+import androidx.core.graphics.ColorUtils
 import coil.imageLoader
 import coil.request.ImageRequest
 import dev.lad.LadApplication
@@ -29,6 +34,7 @@ fun RecapShareButton(
     slide: RecapSlide,
     label: String,
     tracks: List<Track> = emptyList(),
+    onBusyChange: (Boolean) -> Unit = {},
 ) {
     val strings = rememberText()
     val context = LocalContext.current
@@ -39,6 +45,7 @@ fun RecapShareButton(
     IconButton(
         onClick = {
             busy = true
+            onBusyChange(true)
             scope.launch {
                 try {
                     attempt {
@@ -56,39 +63,46 @@ fun RecapShareButton(
                                                 R.font.google_sans,
                                             )
                                         val lead = slide.ranking.firstOrNull()
-                                        val artistImage =
-                                            if (lead?.detail == "Artist" && settings.artistPhotos) {
-                                                val repo =
-                                                    (context.applicationContext as? LadApplication)
-                                                        ?.artistPhotos
-                                                val matchingTracks =
-                                                    tracks.filter {
-                                                        it.artist.contains(
-                                                            lead.name,
-                                                            ignoreCase = true,
-                                                        )
-                                                    }
-                                                repo?.peek(lead.name)?.image
-                                                    ?: repo?.find(lead.name, matchingTracks)?.image
-                                            } else null
-                                        val cover =
-                                            artistImage
-                                                ?: lead?.artwork
-                                                ?: stats.tracks.firstOrNull()?.artwork
                                         val image =
-                                            cover
-                                                ?.let {
-                                                    context.imageLoader
-                                                        .execute(
-                                                            ImageRequest.Builder(context)
-                                                                .data(it)
-                                                                .size(900)
-                                                                .allowHardware(false)
-                                                                .build()
-                                                        )
-                                                        .drawable as? BitmapDrawable
-                                                }
-                                                ?.bitmap
+                                            if (settings.recapArtwork) {
+                                                val artistImage =
+                                                    if (
+                                                        lead?.detail == "Artist" &&
+                                                            settings.artistPhotos
+                                                    ) {
+                                                        val repo =
+                                                            (context.applicationContext
+                                                                    as? LadApplication)
+                                                                ?.artistPhotos
+                                                        val matchingTracks =
+                                                            tracks.filter {
+                                                                it.artist.contains(
+                                                                    lead.name,
+                                                                    ignoreCase = true,
+                                                                )
+                                                            }
+                                                        repo?.peek(lead.name)?.image
+                                                            ?: repo?.find(lead.name, matchingTracks)
+                                                                ?.image
+                                                    } else null
+                                                val cover =
+                                                    artistImage
+                                                        ?: lead?.artwork
+                                                        ?: stats.tracks.firstOrNull()?.artwork
+                                                cover
+                                                    ?.let {
+                                                        context.imageLoader
+                                                            .execute(
+                                                                ImageRequest.Builder(context)
+                                                                    .data(it)
+                                                                    .size(900)
+                                                                    .allowHardware(false)
+                                                                    .build()
+                                                            )
+                                                            .drawable as? BitmapDrawable
+                                                    }
+                                                    ?.bitmap
+                                            } else null
                                         val seedColor =
                                             image?.let { bmp ->
                                                 val small =
@@ -98,30 +112,24 @@ fun RecapShareButton(
                                                 if (small !== bmp) small.recycle()
                                                 CoverPalette.seed(px)
                                             } ?: 0xFF7B5CE6.toInt()
-                                        fun mix(a: Int, b: Int, f: Float): Int =
-                                            Color.rgb(
-                                                (Color.red(a) + (Color.red(b) - Color.red(a)) * f)
-                                                    .toInt(),
-                                                (Color.green(a) +
-                                                        (Color.green(b) - Color.green(a)) * f)
-                                                    .toInt(),
-                                                (Color.blue(a) +
-                                                        (Color.blue(b) - Color.blue(a)) * f)
-                                                    .toInt(),
-                                            )
                                         val hsl = FloatArray(3)
-                                        androidx.core.graphics.ColorUtils.colorToHSL(seedColor, hsl)
+                                        ColorUtils.colorToHSL(seedColor, hsl)
                                         val h = if (hsl[1] < 0.08f) 248f else hsl[0]
-                                        val aSat = if (hsl[1] < 0.08f) 0.24f else hsl[1].coerceIn(0.46f, 0.84f)
-                                        val sSat = if (hsl[1] < 0.08f) 0.14f else (hsl[1] * 0.58f).coerceIn(0.24f, 0.54f)
+                                        val aSat =
+                                            if (hsl[1] < 0.08f) 0.24f
+                                            else hsl[1].coerceIn(0.46f, 0.84f)
+                                        val sSat =
+                                            if (hsl[1] < 0.08f) 0.14f
+                                            else (hsl[1] * 0.58f).coerceIn(0.24f, 0.54f)
                                         val h2 = (h + 46f) % 360f
                                         fun hslInt(hue: Float, sat: Float, lig: Float) =
-                                            androidx.core.graphics.ColorUtils.HSLToColor(floatArrayOf(hue, sat, lig))
+                                            ColorUtils.HSLToColor(floatArrayOf(hue, sat, lig))
                                         val bgTop = hslInt(h, sSat, 0.135f)
                                         val bgBottom = hslInt(h, sSat * 0.9f, 0.075f)
                                         val cardBg = hslInt(h, sSat, 0.195f)
                                         val accentPrimary = hslInt(h, aSat, 0.80f)
-                                        val accentSecondary = hslInt(h2, (aSat * 0.9f).coerceIn(0.40f, 0.80f), 0.79f)
+                                        val accentSecondary =
+                                            hslInt(h2, (aSat * 0.9f).coerceIn(0.40f, 0.80f), 0.79f)
                                         val inkMuted = hslInt(h, 0.20f, 0.78f)
                                         paint.shader =
                                             LinearGradient(
@@ -144,15 +152,17 @@ fun RecapShareButton(
                                             72f,
                                             paint,
                                         )
-                                        // Perforated ticket side notches & dashed tear line
-                                        paint.color = bgBottom
-                                        c.drawCircle(64f, 1340f, 34f, paint)
-                                        c.drawCircle(1016f, 1340f, 34f, paint)
+                                        // Perforated ticket tear line
                                         paint.color = Color.argb(65, 255, 255, 255)
-                                        var dx = 128f
-                                        while (dx < 944f) {
+                                        var dx = 112f
+                                        while (dx < 960f) {
                                             c.drawRoundRect(
-                                                RectF(dx, 1337f, (dx + 22f).coerceAtMost(950f), 1343f),
+                                                RectF(
+                                                    dx,
+                                                    1337f,
+                                                    (dx + 22f).coerceAtMost(964f),
+                                                    1343f,
+                                                ),
                                                 3f,
                                                 3f,
                                                 paint,
@@ -189,61 +199,61 @@ fun RecapShareButton(
                                             contentTop = 380f
                                         }
 
-                                        fun text(
+                                        fun drawStaticText(
                                             value: String,
                                             x: Float,
-                                            y: Float,
+                                            topY: Float,
                                             maxWidth: Float,
                                             size: Float,
                                             bold: Boolean = true,
                                             maxLines: Int = 3,
                                             color: Int = Color.WHITE,
                                         ): Float {
-                                            paint.color = color
-                                            paint.textSize = size
-                                            paint.typeface =
-                                                if (bold) Typeface.create(font, Typeface.BOLD)
-                                                else Typeface.create(font, Typeface.NORMAL)
-                                            var cursor = y
-                                            var line = ""
-                                            var count = 0
-                                            value.split(Regex("\\s+")).forEach { word ->
-                                                val next =
-                                                    if (line.isBlank()) word else "$line $word"
-                                                if (
-                                                    paint.measureText(next) > maxWidth &&
-                                                        line.isNotBlank()
-                                                ) {
-                                                    if (count < maxLines) {
-                                                        c.drawText(line, x, cursor, paint)
-                                                        cursor += size * 1.18f
-                                                        count++
-                                                    }
-                                                    line = word
-                                                } else line = next
-                                            }
-                                            if (count < maxLines && line.isNotBlank()) {
-                                                c.drawText(line, x, cursor, paint)
-                                                cursor += size * 1.18f
-                                            }
-                                            return cursor
+                                            val tp =
+                                                TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                                                    this.color = color
+                                                    textSize = size
+                                                    typeface =
+                                                        if (bold) Typeface.create(font, Typeface.BOLD)
+                                                        else Typeface.create(font, Typeface.NORMAL)
+                                                }
+                                            val widthPx = maxWidth.toInt().coerceAtLeast(1)
+                                            val layout =
+                                                StaticLayout.Builder.obtain(
+                                                        value,
+                                                        0,
+                                                        value.length,
+                                                        tp,
+                                                        widthPx,
+                                                    )
+                                                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                                                    .setMaxLines(maxLines)
+                                                    .setEllipsize(TextUtils.TruncateAt.END)
+                                                    .setLineSpacing(0f, 1.12f)
+                                                    .build()
+                                            c.save()
+                                            c.translate(x, topY)
+                                            layout.draw(c)
+                                            c.restore()
+                                            return topY + layout.height
                                         }
 
-                                        text(
+                                        drawStaticText(
                                             strings.format(R.string.recap_share_lad, label),
                                             76f,
-                                            114f,
+                                            84f,
                                             928f,
                                             30f,
                                             true,
                                             1,
                                             accentPrimary,
                                         )
-                                        // Clean M3E eyebrow capsule
+                                        // Clean M3E eyebrow capsule tinted with cover accentPrimary
                                         paint.textSize = 30f
                                         paint.typeface = Typeface.create(font, Typeface.BOLD)
-                                        val tagW = (paint.measureText(slide.title) + 76f).coerceAtMost(860f)
-                                        paint.color = Color.argb(46, 213, 182, 255)
+                                        val tagW =
+                                            (paint.measureText(slide.title) + 84f).coerceAtMost(856f)
+                                        paint.color = ColorUtils.setAlphaComponent(accentPrimary, 46)
                                         c.drawRoundRect(
                                             RectF(112f, contentTop - 44f, 112f + tagW, contentTop + 22f),
                                             33f,
@@ -252,29 +262,34 @@ fun RecapShareButton(
                                         )
                                         paint.color = accentSecondary
                                         c.drawCircle(142f, contentTop - 11f, 9f, paint)
-                                        text(
+                                        drawStaticText(
                                             slide.title,
                                             166f,
-                                            contentTop,
-                                            tagW - 68f,
+                                            contentTop - 30f,
+                                            (tagW - 72f).coerceAtLeast(80f),
                                             30f,
                                             true,
                                             1,
                                             Color.WHITE,
                                         )
 
-                                        var y =
-                                            text(
-                                                slide.value,
+                                        val cleanValue =
+                                            slide.value.replace(
+                                                Regex("^(DEMO|ДЕМО)\\s*[•·-]\\s*", RegexOption.IGNORE_CASE),
+                                                "",
+                                            )
+                                        val y =
+                                            drawStaticText(
+                                                cleanValue,
                                                 112f,
-                                                contentTop + 132f,
+                                                contentTop + 56f,
                                                 856f,
-                                                if (slide.value.length < 10) 118f else 70f,
+                                                if (cleanValue.length < 10) 114f else 68f,
                                                 true,
                                                 2,
                                                 accentPrimary,
                                             )
-                                        text(
+                                        drawStaticText(
                                             slide.caption,
                                             112f,
                                             y + 18f,
@@ -291,12 +306,12 @@ fun RecapShareButton(
                                         val barGap = 10f
                                         val barW = (856f - barGap * 23f) / 24f
                                         val barBaseY = 1560f
-                                        hours.forEachIndexed { h, v ->
+                                        hours.forEachIndexed { hIdx, v ->
                                             val norm = (v.toFloat() / maxH).coerceAtLeast(0.18f)
                                             val bh = 160f * norm
-                                            val left = 112f + h * (barW + barGap)
+                                            val left = 112f + hIdx * (barW + barGap)
                                             paint.color =
-                                                if (h == stats.favoriteHour) accentSecondary
+                                                if (hIdx == stats.favoriteHour) accentSecondary
                                                 else accentPrimary
                                             c.drawRoundRect(
                                                 RectF(
@@ -311,10 +326,10 @@ fun RecapShareButton(
                                             )
                                         }
 
-                                        text(
+                                        drawStaticText(
                                             strings[R.string.my_music_my_rhythm],
                                             76f,
-                                            1848f,
+                                            1820f,
                                             928f,
                                             28f,
                                             false,
@@ -323,7 +338,17 @@ fun RecapShareButton(
                                         )
                                         val directory =
                                             File(context.cacheDir, "recaps").apply { mkdirs() }
-                                        val file = File(directory, "lad-recap.png")
+                                        directory
+                                            .listFiles()
+                                            ?.filter { it.name.startsWith("riff-recap-") }
+                                            ?.sortedByDescending { it.lastModified() }
+                                            ?.drop(2)
+                                            ?.forEach { it.delete() }
+                                        val file =
+                                            File(
+                                                directory,
+                                                "riff-recap-${System.currentTimeMillis()}.png",
+                                            )
                                         file.outputStream().use {
                                             bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
                                         }
@@ -351,9 +376,10 @@ fun RecapShareButton(
                                 )
                             )
                         }
-                        .onFailure { error = it.message }
+                        .onFailure { error = strings[R.string.card_failed] }
                 } finally {
                     busy = false
+                    onBusyChange(false)
                 }
             }
         },

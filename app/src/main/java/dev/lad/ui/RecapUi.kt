@@ -5,8 +5,8 @@ package dev.lad.ui
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,11 +30,16 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import dev.lad.LadApplication
 import dev.lad.R
 import dev.lad.data.Settings
@@ -45,6 +50,7 @@ import dev.lad.statistics.*
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlin.math.sin
 import kotlinx.coroutines.currentCoroutineContext
@@ -82,6 +88,25 @@ private fun paletteFromSeed(seed: Color): SoundprintPalette {
     fun hslColor(h: Float, s: Float, l: Float): Color =
         Color(androidx.core.graphics.ColorUtils.HSLToColor(floatArrayOf(h, s, l)))
 
+    // Ensure Slide 5 paperAccent satisfies WCAG >= 4.6:1 against both paperBg and pure White text
+    val paperBgColor = hslColor(effectiveHue, (surfaceSat * 0.65f).coerceAtMost(0.38f), 0.955f)
+    val paperBgArgb = paperBgColor.toArgb()
+    val paperAccentSat = (accentSat * 0.85f).coerceIn(0.36f, 0.72f)
+    var paperL = 0.38f
+    var paperAccentInt =
+        androidx.core.graphics.ColorUtils.HSLToColor(floatArrayOf(effectiveHue, paperAccentSat, paperL))
+    while (
+        paperL > 0.14f &&
+            (androidx.core.graphics.ColorUtils.calculateContrast(paperAccentInt, android.graphics.Color.WHITE) < 4.6 ||
+                androidx.core.graphics.ColorUtils.calculateContrast(paperAccentInt, paperBgArgb) < 4.6)
+    ) {
+        paperL -= 0.03f
+        paperAccentInt =
+            androidx.core.graphics.ColorUtils.HSLToColor(
+                floatArrayOf(effectiveHue, paperAccentSat, paperL)
+            )
+    }
+
     return SoundprintPalette(
         bgTop = hslColor(effectiveHue, surfaceSat, 0.135f),
         bgBottom = hslColor(effectiveHue, (surfaceSat * 0.9f).coerceAtMost(0.48f), 0.075f),
@@ -93,10 +118,10 @@ private fun paletteFromSeed(seed: Color): SoundprintPalette {
         inkOnAccent = hslColor(effectiveHue, (surfaceSat * 1.1f).coerceAtMost(0.55f), 0.11f),
         inkPrimary = hslColor(effectiveHue, 0.22f, 0.97f),
         inkMuted = hslColor(effectiveHue, 0.20f, 0.78f),
-        paperBg = hslColor(effectiveHue, (surfaceSat * 0.65f).coerceAtMost(0.38f), 0.955f),
+        paperBg = paperBgColor,
         paperContour = hslColor(effectiveHue, surfaceSat, 0.30f),
         paperInk = hslColor(effectiveHue, (surfaceSat * 0.95f).coerceAtMost(0.46f), 0.12f),
-        paperAccent = hslColor(effectiveHue, (accentSat * 0.85f).coerceIn(0.36f, 0.72f), 0.38f),
+        paperAccent = Color(paperAccentInt),
     )
 }
 
@@ -189,10 +214,15 @@ private fun soundprintPaletteFor(
     return paletteFromSeed(appThemeSeed)
 }
 
-private fun formatSpacedNumber(value: Long): String {
-    val symbols = DecimalFormatSymbols().apply { groupingSeparator = '\u00A0' }
-    return DecimalFormat("#,###", symbols).format(value)
-}
+private val spacedNumberFormat =
+    object : ThreadLocal<DecimalFormat>() {
+        override fun initialValue(): DecimalFormat {
+            val symbols = DecimalFormatSymbols().apply { groupingSeparator = '\u00A0' }
+            return DecimalFormat("#,###", symbols)
+        }
+    }
+
+private fun formatSpacedNumber(value: Long): String = spacedNumberFormat.get()!!.format(value)
 
 private fun formatCompactDuration(ms: Long, strings: TextResources): String {
     val totalMin = (ms / 60_000L).coerceAtLeast(1L)
@@ -352,37 +382,72 @@ fun RecapScreen(
         }
     }
 
-    LaunchedEffect(safePage, animations) {
+    var shareOpen by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val view = LocalView.current
+    val appSurfaceIsLight = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    if (!view.isInEditMode) {
+        DisposableEffect(view, isPaperSlide, appSurfaceIsLight) {
+            val window =
+                (view.context as? android.app.Activity)?.window
+                    ?: ((view.context as? android.content.ContextWrapper)?.baseContext as? android.app.Activity)?.window
+            val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+            controller?.apply {
+                isAppearanceLightStatusBars = isPaperSlide
+                isAppearanceLightNavigationBars = isPaperSlide
+            }
+            onDispose {
+                controller?.apply {
+                    isAppearanceLightStatusBars = appSurfaceIsLight
+                    isAppearanceLightNavigationBars = appSurfaceIsLight
+                }
+            }
+        }
+    }
+
+    val latestHolding by rememberUpdatedState(holding)
+    val latestShareOpen by rememberUpdatedState(shareOpen)
+    LaunchedEffect(safePage, animations, lifecycleOwner) {
         if (!animations) {
             slideProgress.floatValue = 1f
             return@LaunchedEffect
         }
         val totalMs = if (currentSlide.type == RecapSlideType.FINALE) 11_000f else 7_500f
         var elapsedMs = 0f
-        var prevNanos = 0L
-        while (
-            isActive &&
-                (currentCoroutineContext()[MotionDurationScale]?.scaleFactor ?: 1f) > 0f
-        ) {
-            withFrameNanos { now ->
-                val dtMs =
-                    if (prevNanos == 0L) 16f
-                    else ((now - prevNanos) / 1_000_000f).coerceIn(0f, 80f)
-                prevNanos = now
-                if (!holding) {
-                    elapsedMs += dtMs
-                    slideProgress.floatValue = (elapsedMs / totalMs).coerceIn(0f, 1f)
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var prevNanos = 0L
+            while (
+                isActive &&
+                    (currentCoroutineContext()[MotionDurationScale]?.scaleFactor ?: 1f) > 0f
+            ) {
+                if (latestHolding || latestShareOpen) {
+                    prevNanos = 0L
+                    kotlinx.coroutines.delay(50L)
+                    continue
                 }
-            }
-            if (elapsedMs >= totalMs) {
-                if (safePage < slides.lastIndex) {
-                    navDirection = 1
-                    currentPage = safePage + 1
+                withFrameNanos { now ->
+                    val dtMs =
+                        if (prevNanos == 0L) 16f
+                        else ((now - prevNanos) / 1_000_000f).coerceIn(0f, 80f)
+                    prevNanos = now
+                    if (!latestHolding && !latestShareOpen) {
+                        elapsedMs += dtMs
+                        slideProgress.floatValue = (elapsedMs / totalMs).coerceIn(0f, 1f)
+                    }
                 }
-                break
+                if (elapsedMs >= totalMs) {
+                    if (safePage < slides.lastIndex) {
+                        navDirection = 1
+                        currentPage = safePage + 1
+                    }
+                    break
+                }
             }
         }
     }
+
+    val latestStepForward by rememberUpdatedState(::stepForward)
+    val latestStepBackward by rememberUpdatedState(::stepBackward)
 
     Surface(Modifier.fillMaxSize(), color = animatedBottomBg, contentColor = chromeColor) {
         Box(
@@ -423,6 +488,7 @@ fun RecapScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Surface(
+                        modifier = Modifier.weight(1f, fill = false),
                         shape = CircleShape,
                         color =
                             if (isPaperSlide) palette.paperInk.copy(alpha = 0.08f)
@@ -457,7 +523,7 @@ fun RecapScreen(
                             )
                         }
                     }
-                    Spacer(Modifier.weight(1f))
+                    Spacer(Modifier.width(4.dp))
                     Surface(
                         shape = CircleShape,
                         color =
@@ -466,8 +532,14 @@ fun RecapScreen(
                         contentColor = chromeColor,
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            RecapShareButton(stats, currentSlide, label, tracks)
-                            IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
+                            RecapShareButton(
+                                stats,
+                                currentSlide,
+                                label,
+                                tracks,
+                                onBusyChange = { shareOpen = it },
+                            )
+                            IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
                                 Icon(
                                     Icons.Default.Close,
                                     strings[R.string.close_recap],
@@ -478,45 +550,52 @@ fun RecapScreen(
                     }
                 }
 
-                // Story Stage (Tap Left/Right + Swipe + Press-Hold to Pause)
+                // Story Stage (Unified single pointerInput: Press-Hold, Swipe, and Tap Left/Right)
                 Box(
                     Modifier.weight(1f)
                         .fillMaxWidth()
-                        .pointerInput(safePage) {
-                            var dragTotal = 0f
+                        .pointerInput(Unit) {
                             val swipeThreshold = 42.dp.toPx()
-                            detectHorizontalDragGestures(
-                                onDragStart = {
-                                    dragTotal = 0f
-                                    holding = true
-                                },
-                                onHorizontalDrag = { change, amount ->
-                                    change.consume()
-                                    dragTotal += amount
-                                },
-                                onDragCancel = { holding = false },
-                                onDragEnd = {
-                                    holding = false
-                                    if (dragTotal < -swipeThreshold) stepForward()
-                                    else if (dragTotal > swipeThreshold) stepBackward()
-                                },
-                            )
-                        }
-                        .pointerInput(safePage) {
-                            detectTapGestures(
-                                onPress = {
-                                    holding = true
-                                    try {
-                                        tryAwaitRelease()
-                                    } finally {
-                                        holding = false
+                            val touchSlop = viewConfiguration.touchSlop
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val downTime = down.uptimeMillis
+                                val startPos = down.position
+                                var totalDx = 0f
+                                var totalDy = 0f
+                                var dragged = false
+                                holding = true
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change =
+                                            event.changes.firstOrNull { it.id == down.id }
+                                                ?: event.changes.firstOrNull()
+                                                ?: break
+                                        if (!change.pressed) {
+                                            val holdDuration = change.uptimeMillis - downTime
+                                            if (dragged) {
+                                                if (totalDx < -swipeThreshold) latestStepForward()
+                                                else if (totalDx > swipeThreshold) latestStepBackward()
+                                            } else if (holdDuration < 260L) {
+                                                if (startPos.x < size.width * 0.28f)
+                                                    latestStepBackward()
+                                                else latestStepForward()
+                                            }
+                                            break
+                                        }
+                                        val delta = change.position - change.previousPosition
+                                        totalDx += delta.x
+                                        totalDy += delta.y
+                                        if (!dragged && abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy)) {
+                                            dragged = true
+                                        }
+                                        if (dragged) change.consume()
                                     }
-                                },
-                                onTap = { pos ->
-                                    if (pos.x < size.width * 0.28f) stepBackward()
-                                    else stepForward()
-                                },
-                            )
+                                } finally {
+                                    holding = false
+                                }
+                            }
                         }
                 ) {
                     AnimatedContent(
@@ -2014,20 +2093,18 @@ private fun SoundprintPassportSlide(
                     }
                 }
 
-                // Perforated Concert-Ticket Tear Line with Side Cutout Notches
-                Canvas(Modifier.fillMaxWidth().height(24.dp)) {
+                // Perforated Concert-Ticket Tear Line (clean dashes without gradient-mismatched circles)
+                Canvas(Modifier.fillMaxWidth().height(20.dp)) {
                     val cy = size.height / 2f
-                    val notchR = 11.dp.toPx()
-                    drawCircle(color = palette.bgBottom, radius = notchR, center = Offset(0f, cy))
-                    drawCircle(color = palette.bgBottom, radius = notchR, center = Offset(size.width, cy))
                     val dashW = 7.dp.toPx()
                     val dashGap = 6.dp.toPx()
-                    var x = notchR + 8.dp.toPx()
-                    while (x < size.width - notchR - 8.dp.toPx()) {
+                    val inset = 16.dp.toPx()
+                    var x = inset
+                    while (x < size.width - inset) {
                         drawLine(
                             color = palette.inkMuted.copy(alpha = 0.28f),
                             start = Offset(x, cy),
-                            end = Offset((x + dashW).coerceAtMost(size.width - notchR - 8.dp.toPx()), cy),
+                            end = Offset((x + dashW).coerceAtMost(size.width - inset), cy),
                             strokeWidth = 2.dp.toPx(),
                             cap = StrokeCap.Round,
                         )

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import dev.lad.BuildConfig
 import dev.lad.domain.ArtistPhotoMetadata
+import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -12,14 +13,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONObject
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 class ArtistPhotos(context: Context) {
     data class Photo(val image: String, val page: String)
@@ -109,20 +116,38 @@ class ArtistPhotos(context: Context) {
                     )
                         return@withLock previous
                     try {
+                        var transientError = false
                         // Stage 1: Deezer public API — 1 tiny JSON call (~120ms), direct 500px portrait
-                        var photo = findOnDeezer(artist, evidence)
+                        var photo =
+                            try {
+                                findOnDeezer(artist, evidence)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                transientError = true
+                                null
+                            }
                         // Stage 2: Apple Music fallback when Deezer has no portrait
                         if (photo == null) {
-                            photo = findOnAppleMusic(artist, evidence)
+                            photo =
+                                try {
+                                    findOnAppleMusic(artist, evidence)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    transientError = true
+                                    null
+                                }
                         }
                         currentCoroutineContext().ensureActive()
-                        save(
-                            key,
-                            photo,
-                            fingerprint,
-                            if (photo != null) 30 * 86400000L else 10 * 60000L,
-                        )
-                        photo
+                        val ttl =
+                            when {
+                                photo != null -> 30 * 86400000L
+                                transientError -> 60000L
+                                else -> 10 * 60000L
+                            }
+                        save(key, photo ?: previous, fingerprint, ttl)
+                        photo ?: previous
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
@@ -143,10 +168,7 @@ class ArtistPhotos(context: Context) {
         if (deezerBackoffUntil > now) delay((deezerBackoffUntil - now).coerceAtMost(2000L))
         val encoded = URLEncoder.encode(artist, "UTF-8")
         val json =
-            runCatching {
-                    deezerGet("https://api.deezer.com/search/artist?q=$encoded&limit=10")
-                }
-                .getOrNull() ?: return null
+            deezerGet("https://api.deezer.com/search/artist?q=$encoded&limit=10") ?: return null
         val data = json.optJSONArray("data") ?: return null
         val candidates =
             (0 until data.length()).mapNotNull { i ->
@@ -187,10 +209,7 @@ class ArtistPhotos(context: Context) {
         val sampleTrack = evidence.firstOrNull { it.first.isNotBlank() }?.first ?: return null
         val trackQuery = URLEncoder.encode("$artist $sampleTrack", "UTF-8")
         val trackJson =
-            runCatching {
-                    deezerGet("https://api.deezer.com/search/track?q=$trackQuery&limit=5")
-                }
-                .getOrNull() ?: return null
+            deezerGet("https://api.deezer.com/search/track?q=$trackQuery&limit=5") ?: return null
         val trackData = trackJson.optJSONArray("data") ?: return null
         val looseKey = ArtistPhotoMetadata.looseName(artist)
         for (i in 0 until trackData.length()) {
@@ -223,9 +242,7 @@ class ArtistPhotos(context: Context) {
         candidateIds: Set<Long>,
     ): Long? {
         val q = URLEncoder.encode("$artist $sampleTitle", "UTF-8")
-        val json =
-            runCatching { deezerGet("https://api.deezer.com/search/track?q=$q&limit=10") }
-                .getOrNull() ?: return null
+        val json = deezerGet("https://api.deezer.com/search/track?q=$q&limit=10") ?: return null
         val data = json.optJSONArray("data") ?: return null
         for (i in 0 until data.length()) {
             val id = data.optJSONObject(i)?.optJSONObject("artist")?.optLong("id") ?: continue
@@ -242,7 +259,7 @@ class ArtistPhotos(context: Context) {
             val err = json.optJSONObject("error")
             if (err != null && err.optInt("code") == 4) {
                 deezerBackoffUntil = SystemClock.elapsedRealtime() + 1500L
-                return@withPermit null
+                throw IOException("Deezer rate limit")
             }
             json
         }
@@ -289,7 +306,7 @@ class ArtistPhotos(context: Context) {
                 val html = applePermits.withPermit { httpGet(page, headOnly = true) }
                 val photo = html?.let { ArtistPhotoMetadata.image(it) }?.let { Photo(it, page) }
                 if (photo != null) return photo
-                return null
+                continue
             }
         }
         return null
@@ -332,32 +349,50 @@ class ArtistPhotos(context: Context) {
                 .header("User-Agent", "Riff/${BuildConfig.VERSION_NAME}")
                 .header("Accept-Language", "en-US,en;q=0.9")
                 .build()
-        return http.newCall(request).execute().use { response ->
-            if (response.code == 429 || response.code == 403 || response.code == 503) {
+        val call = http.newCall(request)
+        val response =
+            suspendCancellableCoroutine<Response> { cont ->
+                cont.invokeOnCancellation { call.cancel() }
+                call.enqueue(
+                    object : Callback {
+                        override fun onFailure(call: Call, e: IOException) {
+                            if (cont.isActive) cont.resumeWithException(e)
+                        }
+
+                        override fun onResponse(call: Call, response: Response) {
+                            if (cont.isActive) cont.resume(response) else response.close()
+                        }
+                    }
+                )
+            }
+        return response.use { res ->
+            if (res.code == 429 || res.code == 403 || res.code == 503) {
                 if (url.contains("apple.com")) {
                     appleBackoffUntil = SystemClock.elapsedRealtime() + 5000L
                 } else {
                     deezerBackoffUntil = SystemClock.elapsedRealtime() + 2000L
                 }
-                return@use null
+                throw IOException("Rate limited or unavailable (${res.code})")
             }
-            if (!response.isSuccessful) return@use null
-            val body = response.body ?: return@use null
-            if (!headOnly) return@use body.string()
+            if (!res.isSuccessful) return@use null
+            val body = res.body ?: return@use null
+            val limit = if (headOnly) 192_000 else 1_048_576
             body.charStream().buffered().use { reader ->
                 val buffer = CharArray(4096)
                 val text = StringBuilder()
-                while (text.length < 192000) {
+                while (text.length < limit) {
                     currentCoroutineContext().ensureActive()
-                    val count = reader.read(buffer, 0, minOf(buffer.size, 192000 - text.length))
+                    val count = reader.read(buffer, 0, minOf(buffer.size, limit - text.length))
                     if (count < 0) break
                     text.append(buffer, 0, count)
-                    val snapshot = text.toString()
-                    if (
-                        ArtistPhotoMetadata.image(snapshot) != null ||
-                            snapshot.contains("</head>", ignoreCase = true)
-                    )
-                        break
+                    if (headOnly) {
+                        val snapshot = text.toString()
+                        if (
+                            ArtistPhotoMetadata.image(snapshot) != null ||
+                                snapshot.contains("</head>", ignoreCase = true)
+                        )
+                            break
+                    }
                 }
                 text.toString()
             }

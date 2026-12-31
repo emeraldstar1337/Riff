@@ -885,6 +885,10 @@ fun SearchScreen(
     val mergeArtists = LocalLadSettings.current.mergeArtists
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf("all") }
+    val artistGroups =
+        remember(tracks, mergeArtists) {
+            ArtistCredits(tracks.map { it.artist }, mergeArtists).groups(tracks) { it.artist }
+        }
     val found =
         remember(query, tracks) {
             if (query.isBlank()) emptyList()
@@ -900,13 +904,9 @@ fun SearchScreen(
             if (query.isBlank()) emptyList() else playlists.filter { it.name.contains(query, true) }
         }
     val foundArtists =
-        remember(query, tracks, mergeArtists) {
+        remember(query, artistGroups) {
             if (query.isBlank()) emptyList()
-            else
-                ArtistCredits(tracks.map { it.artist }, mergeArtists)
-                    .groups(tracks) { it.artist }
-                    .filter { it.name.contains(query, true) }
-                    .take(5)
+            else artistGroups.filter { it.name.contains(query, true) }.take(5)
         }
     val foundAlbums =
         remember(query, found) {

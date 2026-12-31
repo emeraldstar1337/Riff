@@ -117,10 +117,19 @@ class PcmConverter {
 }
 
 class PcmTrimmer(private val frameBytes: Int, delayFrames: Int, paddingFrames: Int) {
-    private var delay = delayFrames.toLong() * frameBytes
-    private val tail = ByteArray(paddingFrames * frameBytes)
+    private var delay = delayFrames.coerceAtLeast(0).toLong() * frameBytes.coerceAtLeast(1)
+    private val tail =
+        ByteArray(
+            (paddingFrames.coerceAtLeast(0).toLong() * frameBytes.coerceAtLeast(1))
+                .coerceAtMost(MAX_TAIL_BYTES)
+                .toInt()
+        )
     private var tailSize = 0
     private var output = ByteBuffer.allocateDirect(0)
+
+    companion object {
+        const val MAX_TAIL_BYTES = 2L * 1024L * 1024L
+    }
 
     fun process(input: ByteBuffer): ByteBuffer {
         val skip = minOf(delay, input.remaining().toLong()).toInt()

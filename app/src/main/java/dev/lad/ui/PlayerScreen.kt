@@ -69,6 +69,7 @@ fun MiniPlayer(
     onToggle: () -> Unit,
     onNext: () -> Unit,
     vm: LadViewModel? = null,
+    visible: Boolean = true,
 ) {
     val strings = rememberText()
     val track = state.current ?: return
@@ -130,7 +131,7 @@ fun MiniPlayer(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (settings.miniStyle == "expanded") MiniTime(state, palette, vm)
+                    if (settings.miniStyle == "expanded") MiniTime(state, palette, vm, visible)
                 }
                 FilledIconButton(
                     onClick = onToggle,
@@ -171,7 +172,7 @@ fun MiniPlayer(
                     Icon(Icons.Default.SkipNext, strings[R.string.next])
                 }
             }
-            MiniProgress(state, palette, vm)
+            MiniProgress(state, palette, vm, visible)
         }
     }
 }
@@ -192,12 +193,21 @@ private fun LiveMeter(vm: LadViewModel, playing: Boolean) {
             vm.playback.meterVisible.value = false
         }
     }
-    val levels by vm.playback.levels.collectAsStateWithLifecycle()
-    SoundWave(levels, playing, Modifier.size(30.dp, 14.dp))
+    SoundWave(
+        levels = emptyList(),
+        playing = playing,
+        modifier = Modifier.size(30.dp, 14.dp),
+        levelsProvider = { vm.playback.levels.value },
+    )
 }
 
 @Composable
-fun SoundWave(levels: List<Float>, playing: Boolean, modifier: Modifier = Modifier) {
+fun SoundWave(
+    levels: List<Float>,
+    playing: Boolean,
+    modifier: Modifier = Modifier,
+    levelsProvider: (() -> List<Float>)? = null,
+) {
     val color = MaterialTheme.colorScheme.primary
     val enabled = LocalLadSettings.current.animations
     val owner = LocalLifecycleOwner.current
@@ -205,29 +215,38 @@ fun SoundWave(levels: List<Float>, playing: Boolean, modifier: Modifier = Modifi
     val smoothed = remember { FloatArray(9) { 0.14f } }
     val frameTick = remember { mutableIntStateOf(0) }
     val latestLevels by rememberUpdatedState(levels)
+    val latestProvider by rememberUpdatedState(levelsProvider)
     val latestPlaying by rememberUpdatedState(playing)
     val latestEnabled by rememberUpdatedState(enabled)
 
-    LaunchedEffect(owner) {
+    LaunchedEffect(owner, playing, enabled) {
+        if (!enabled) {
+            smoothed.fill(0.14f)
+            frameTick.intValue++
+            return@LaunchedEffect
+        }
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var prevNanos = 0L
             // Center-symmetric band mapping: edges = highs/mids, center = warm bass/low-mids
             val bandIndices = intArrayOf(16, 11, 7, 3, 1, 4, 8, 12, 17)
             val weights = floatArrayOf(0.52f, 0.68f, 0.84f, 0.96f, 1.0f, 0.96f, 0.84f, 0.68f, 0.52f)
             while (
-                kotlinx.coroutines.currentCoroutineContext()[
-                        androidx.compose.ui.MotionDurationScale]
-                    ?.scaleFactor ?: 1f > 0f
+                isActive &&
+                    (kotlinx.coroutines.currentCoroutineContext()[
+                            androidx.compose.ui.MotionDurationScale]
+                        ?.scaleFactor ?: 1f) > 0f
             ) {
+                var settled = false
                 withFrameNanos { now ->
                     val dt =
                         if (prevNanos == 0L) 0.016f
                         else ((now - prevNanos) / 1_000_000_000f).coerceIn(0.001f, 0.08f)
                     prevNanos = now
-                    val raw = latestLevels
+                    val raw = latestProvider?.invoke() ?: latestLevels
                     val active = latestPlaying && raw.isNotEmpty()
                     val attack = if (latestEnabled) (dt * 18f).coerceIn(0.08f, 0.48f) else 1f
                     val release = if (latestEnabled) (dt * 7.5f).coerceIn(0.04f, 0.24f) else 1f
+                    var allLow = !latestPlaying
                     for (i in 0 until 9) {
                         val b = bandIndices[i]
                         val sample =
@@ -238,9 +257,15 @@ fun SoundWave(levels: List<Float>, playing: Boolean, modifier: Modifier = Modifi
                             } else 0.14f
                         val k = if (sample > smoothed[i]) attack else release
                         smoothed[i] += (sample - smoothed[i]) * k
+                        if (abs(smoothed[i] - 0.14f) > 0.004f) allLow = false
+                    }
+                    if (allLow) {
+                        smoothed.fill(0.14f)
+                        settled = true
                     }
                     frameTick.intValue++
                 }
+                if (settled) break
             }
         }
     }
@@ -366,7 +391,7 @@ fun FullPlayer(
         with(LocalDensity.current) { LocalConfiguration.current.screenWidthDp.dp.roundToPx() }
             .coerceIn(256, 1024)
     val trackMap = remember(tracks) { tracks.associateBy { it.id } }
-    LaunchedEffect(state.queue.index, state.queue.entries, prefetchEdge) {
+    LaunchedEffect(state.queue.index, state.queue.entries, trackMap, prefetchEdge) {
         val loader = context.imageLoader
         listOf(state.queue.index + 1, state.queue.index - 1)
             .mapNotNull { idx -> state.queue.entries.getOrNull(idx)?.trackId }
@@ -378,7 +403,6 @@ fun FullPlayer(
                     ImageRequest.Builder(context)
                         .data(uri)
                         .size(prefetchEdge)
-                        .allowHardware(false)
                         .build()
                 )
             }
@@ -448,11 +472,12 @@ fun FullPlayer(
     val reveal = remember { Animatable(if (settings.animations) 0f else 1f) }
     val scope = rememberCoroutineScope()
     var closing by remember { mutableStateOf(false) }
+    val latestAnimations by rememberUpdatedState(settings.animations)
     val closePlayer: () -> Unit = {
         if (!closing) {
             closing = true
             scope.launch {
-                reveal.animateTo(0f, LadMotion.fastEffects(settings.animations))
+                reveal.animateTo(0f, LadMotion.fastEffects(latestAnimations))
                 onClose()
             }
         }
@@ -460,27 +485,6 @@ fun FullPlayer(
     LaunchedEffect(Unit) {
         reveal.animateTo(1f, LadMotion.defaultSpatial(settings.animations))
     }
-    // M3 Expressive spatial spring shape morph for cover silhouette
-    val coverMorphFraction by
-        animateFloatAsState(
-            if (state.playing) 1f else 0f,
-            if (settings.animations) spring(dampingRatio = 0.74f, stiffness = 260f) else snap(),
-            label = "cover morph",
-        )
-    val coverPlayScale by
-        animateFloatAsState(
-            if (!settings.coverMorph || settings.vinyl || state.playing) 1f else 0.92f,
-            if (settings.animations) spring(dampingRatio = 0.62f, stiffness = 280f) else snap(),
-            label = "cover play scale",
-        )
-    val shapesDiffer = settings.pauseCoverShape != settings.coverShape
-    val coverMorphTwist by
-        animateFloatAsState(
-            if (settings.coverMorph && !settings.vinyl && shapesDiffer && !state.playing) -6f
-            else 0f,
-            if (settings.animations) spring(dampingRatio = 0.64f, stiffness = 240f) else snap(),
-            label = "cover morph twist",
-        )
     val favScale = remember { Animatable(1f) }
     LaunchedEffect(track.id, track.favorite) {
         if (settings.animations && track.favorite) {
@@ -491,18 +495,15 @@ fun FullPlayer(
         }
     }
     Dialog(
-        onDismissRequest = onClose,
+        onDismissRequest = closePlayer,
         properties =
             DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         val view = LocalView.current
-        SideEffect {
+        val lightSystemBars = background.luminance() > 0.5f
+        LaunchedEffect(view) {
             (view.parent as? DialogWindowProvider)?.window?.let { window ->
                 window.preferHighestRefreshRate()
-                WindowCompat.getInsetsController(window, view).apply {
-                    isAppearanceLightStatusBars = background.luminance() > 0.5f
-                    isAppearanceLightNavigationBars = background.luminance() > 0.5f
-                }
                 if (android.os.Build.VERSION.SDK_INT < 35) {
                     @Suppress("DEPRECATION")
                     window.statusBarColor = android.graphics.Color.TRANSPARENT
@@ -510,6 +511,14 @@ fun FullPlayer(
                     window.navigationBarColor = android.graphics.Color.TRANSPARENT
                 }
                 window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            }
+        }
+        LaunchedEffect(view, lightSystemBars) {
+            (view.parent as? DialogWindowProvider)?.window?.let { window ->
+                WindowCompat.getInsetsController(window, view).apply {
+                    isAppearanceLightStatusBars = lightSystemBars
+                    isAppearanceLightNavigationBars = lightSystemBars
+                }
             }
         }
         CompositionLocalProvider(LocalLadSettings provides settings) {
@@ -734,14 +743,6 @@ fun FullPlayer(
                                             val side =
                                                 minOf(maxWidth, maxHeight, limit)
                                                     .coerceAtLeast(0.dp)
-                                            val activeMorphShape =
-                                                if (settings.coverMorph && !settings.vinyl)
-                                                    MorphedCoverShape(
-                                                        pauseShape = settings.pauseCoverShape,
-                                                        playShape = settings.coverShape,
-                                                        morphFraction = coverMorphFraction,
-                                                    )
-                                                else null
                                             Box(
                                                 Modifier.size(side)
                                                     .testTag("player-artwork")
@@ -779,37 +780,12 @@ fun FullPlayer(
                                                     track.artwork,
                                                     direction = state.artworkDirection,
                                                 ) { uri ->
-                                                    CompositionLocalProvider(
-                                                        LocalCoverMorphShape provides
-                                                            activeMorphShape
-                                                    ) {
-                                                        Box(
-                                                            Modifier.fillMaxSize().graphicsLayer {
-                                                                scaleX = coverPlayScale
-                                                                scaleY = coverPlayScale
-                                                                rotationZ =
-                                                                    if (settings.vinyl)
-                                                                        rotation.value
-                                                                    else coverMorphTwist
-                                                            }
-                                                        ) {
-                                                            Artwork(
-                                                                uri,
-                                                                track.title,
-                                                                Modifier.fillMaxSize(),
-                                                                if (settings.vinyl) 1000 else 24,
-                                                            )
-                                                            if (settings.vinyl)
-                                                                Box(
-                                                                    Modifier.align(Alignment.Center)
-                                                                        .size(20.dp)
-                                                                        .background(
-                                                                            background,
-                                                                            CircleShape,
-                                                                        )
-                                                                )
-                                                        }
-                                                    }
+                                                    MorphingPlayerArtwork(
+                                                        uri = uri,
+                                                        title = track.title,
+                                                        playing = state.playing,
+                                                        vinylRotation = { rotation.value },
+                                                    )
                                                 }
                                             }
                                         }
@@ -990,6 +966,8 @@ private fun MorphingPlayPauseIcon(
         )
     val path1 = remember { Path() }
     val path2 = remember { Path() }
+    val paint = remember { Paint().apply { isAntiAlias = true } }
+    val cachedCornerPx = remember { FloatArray(1) { -1f } }
     Canvas(modifier) {
         val t = morph.coerceIn(0f, 1f)
         val w = size.width
@@ -997,12 +975,11 @@ private fun MorphingPlayPauseIcon(
         val cx = w / 2f
         val cy = h / 2f
         val cornerPx = (w * 0.085f).coerceAtLeast(2f)
-        val paint =
-            Paint().apply {
-                this.color = color
-                isAntiAlias = true
-                pathEffect = PathEffect.cornerPathEffect(cornerPx)
-            }
+        if (cornerPx != cachedCornerPx[0]) {
+            cachedCornerPx[0] = cornerPx
+            paint.pathEffect = PathEffect.cornerPathEffect(cornerPx)
+        }
+        paint.color = color
 
         fun lerpF(a: Float, b: Float) = a + (b - a) * t
 
@@ -1382,6 +1359,7 @@ internal fun QueueSheet(
     val lookup = remember(tracks) { tracks.associateBy { it.id } }
     val upcoming = state.queue.entries.drop(state.queue.index + 1)
     var historyOpen by remember { mutableStateOf(false) }
+    val timeFormat = remember { java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT) }
     if (historyOpen)
         AlertDialog(
             onDismissRequest = { historyOpen = false },
@@ -1408,10 +1386,7 @@ internal fun QueueSheet(
                                             LocalLadSettings.current.dateFormat,
                                         ) +
                                             " · " +
-                                            java.text.DateFormat.getTimeInstance(
-                                                    java.text.DateFormat.SHORT
-                                                )
-                                                .format(java.util.Date(revision.createdAt)),
+                                            timeFormat.format(java.util.Date(revision.createdAt)),
                                     ),
                                     style = MaterialTheme.typography.bodySmall,
                                 )
@@ -1667,37 +1642,120 @@ private fun livePositionMs(state: PlaybackState): Long {
 }
 
 @Composable
+private fun MorphingPlayerArtwork(
+    uri: String?,
+    title: String,
+    playing: Boolean,
+    vinylRotation: () -> Float,
+) {
+    val settings = LocalLadSettings.current
+    val background = MaterialTheme.colorScheme.surface
+    val coverMorphFraction by
+        animateFloatAsState(
+            if (playing) 1f else 0f,
+            if (settings.animations) spring(dampingRatio = 0.74f, stiffness = 260f) else snap(),
+            label = "cover morph",
+        )
+    val coverPlayScale by
+        animateFloatAsState(
+            if (!settings.coverMorph || settings.vinyl || playing) 1f else 0.92f,
+            if (settings.animations) spring(dampingRatio = 0.62f, stiffness = 280f) else snap(),
+            label = "cover play scale",
+        )
+    val shapesDiffer = settings.pauseCoverShape != settings.coverShape
+    val coverMorphTwist by
+        animateFloatAsState(
+            if (settings.coverMorph && !settings.vinyl && shapesDiffer && !playing) -6f else 0f,
+            if (settings.animations) spring(dampingRatio = 0.64f, stiffness = 240f) else snap(),
+            label = "cover morph twist",
+        )
+    val activeMorphShape =
+        if (settings.coverMorph && !settings.vinyl)
+            MorphedCoverShape(
+                pauseShape = settings.pauseCoverShape,
+                playShape = settings.coverShape,
+                morphFraction = coverMorphFraction,
+            )
+        else null
+    CompositionLocalProvider(LocalCoverMorphShape provides activeMorphShape) {
+        Box(
+            Modifier.fillMaxSize().graphicsLayer {
+                scaleX = coverPlayScale
+                scaleY = coverPlayScale
+                rotationZ = if (settings.vinyl) vinylRotation() else coverMorphTwist
+            }
+        ) {
+            Artwork(
+                uri,
+                title,
+                Modifier.fillMaxSize(),
+                if (settings.vinyl) 1000 else 24,
+            )
+            if (settings.vinyl)
+                Box(
+                    Modifier.align(Alignment.Center)
+                        .size(20.dp)
+                        .background(background, CircleShape)
+                )
+        }
+    }
+}
+
+@Composable
 private fun FullPlayerTimeline(track: Track, state: PlaybackState, vm: LadViewModel) {
     val strings = rememberText()
     val clock by vm.playback.state.collectAsStateWithLifecycle()
     var dragging by remember(track.id) { mutableStateOf(false) }
     var seek by remember(track.id) { mutableFloatStateOf(0f) }
+    var pendingSeek by remember(track.id) { mutableStateOf<Long?>(null) }
+    var seekIssuedAtMs by remember(track.id) { mutableLongStateOf(0L) }
+    // Hold the released seek target briefly until PlaybackService publishes a post-seek timestamp,
+    // preventing the thumb and timestamp from snapping backward for 1-2 frames.
+    LaunchedEffect(pendingSeek) {
+        if (pendingSeek != null) {
+            kotlinx.coroutines.delay(1200L)
+            pendingSeek = null
+        }
+    }
+    LaunchedEffect(clock.positionMs, clock.positionTimestampMs) {
+        val target = pendingSeek ?: return@LaunchedEffect
+        if (clock.positionTimestampMs > seekIssuedAtMs && abs(clock.positionMs - target) <= 1800L) {
+            pendingSeek = null
+        }
+    }
+    val displayedMs =
+        when {
+            dragging -> seek.toLong()
+            pendingSeek != null -> pendingSeek!!
+            else -> clock.positionMs
+        }
+    val maxMs = state.durationMs.coerceAtLeast(1).toFloat()
     val scheme = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth()) {
         SeekBar(
-            if (dragging) seek
-            else
-                clock.positionMs
-                    .toFloat()
-                    .coerceIn(0f, state.durationMs.coerceAtLeast(1).toFloat()),
-            state.durationMs.coerceAtLeast(1).toFloat(),
+            displayedMs.toFloat().coerceIn(0f, maxMs),
+            maxMs,
             {
                 dragging = true
+                pendingSeek = null
                 seek = it
             },
             {
                 if (dragging) {
-                    vm.playback.seek(seek.toLong())
+                    val target = seek.toLong().coerceAtLeast(0L)
+                    seekIssuedAtMs = clock.positionTimestampMs
+                    pendingSeek = target
+                    vm.playback.seek(target)
                     dragging = false
                 }
             },
-            playing = clock.playing,
+            playing = clock.playing && pendingSeek == null,
             positionTimestampMs = clock.positionTimestampMs,
             speed = clock.speed,
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
-                duration(if (dragging) seek.toLong() else clock.positionMs),
+                duration(displayedMs),
                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                 color = scheme.onSurfaceVariant,
             )
@@ -1716,40 +1774,67 @@ private fun FullPlayerTimeline(track: Track, state: PlaybackState, vm: LadViewMo
 }
 
 @Composable
-private fun MiniProgress(state: PlaybackState, palette: ColorScheme, vm: LadViewModel?) {
+private fun MiniProgress(
+    state: PlaybackState,
+    palette: ColorScheme,
+    vm: LadViewModel?,
+    visible: Boolean = true,
+) {
     val settings = LocalLadSettings.current
     val owner = LocalLifecycleOwner.current
-    val clock = if (vm != null) vm.playback.state.collectAsStateWithLifecycle().value else state
+    val clockFlow =
+        remember(vm, visible) {
+            if (vm != null && visible) vm.playback.state else kotlinx.coroutines.flow.emptyFlow()
+        }
+    val clock = clockFlow.collectAsStateWithLifecycle(state).value
     val baseProgress =
         if (clock.durationMs > 0) (clock.positionMs.toFloat() / clock.durationMs).coerceIn(0f, 1f)
         else 0f
-    // Interpolate smoothly at native display VSync (60/90/120Hz) so the minimized bar glides
-    // continuously between 1-second PlaybackService ticks with zero recomposition.
+    // Interpolate smoothly at native display VSync (60/90/120Hz) only while MiniPlayer is visible.
     val liveProgress = remember { mutableFloatStateOf(baseProgress) }
+    var frameLoopActive by remember { mutableStateOf(false) }
+    val latestClock by rememberUpdatedState(clock)
+    LaunchedEffect(baseProgress, visible, clock.playing, settings.animations, frameLoopActive) {
+        if (!visible || !clock.playing || !settings.animations || !frameLoopActive) {
+            liveProgress.floatValue = baseProgress
+        }
+    }
     LaunchedEffect(
+        visible,
         clock.current?.id,
         clock.playing,
-        clock.positionMs,
-        clock.positionTimestampMs,
         clock.durationMs,
-        clock.speed,
         settings.animations,
         owner,
     ) {
+        frameLoopActive = false
         liveProgress.floatValue = baseProgress
-        if (clock.playing && clock.durationMs > 0 && settings.animations) {
+        if (visible && clock.playing && clock.durationMs > 0 && settings.animations) {
             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                while (
-                    isActive &&
-                        (currentCoroutineContext()[MotionDurationScale]?.scaleFactor ?: 1f) > 0f
-                ) {
-                    withFrameNanos {
-                        val elapsed =
-                            (android.os.SystemClock.elapsedRealtime() - clock.positionTimestampMs)
-                                .coerceIn(0L, 2500L)
-                        val liveMs = clock.positionMs + elapsed * clock.speed
-                        liveProgress.floatValue = (liveMs / clock.durationMs).coerceIn(0f, 1f)
+                val motionScale = currentCoroutineContext()[MotionDurationScale]?.scaleFactor ?: 1f
+                if (motionScale <= 0f) {
+                    liveProgress.floatValue = baseProgress
+                    return@repeatOnLifecycle
+                }
+                frameLoopActive = true
+                try {
+                    while (
+                        isActive &&
+                            (currentCoroutineContext()[MotionDurationScale]?.scaleFactor ?: 1f) > 0f
+                    ) {
+                        withFrameNanos {
+                            val c = latestClock
+                            if (c.durationMs > 0) {
+                                val elapsed =
+                                    (android.os.SystemClock.elapsedRealtime() - c.positionTimestampMs)
+                                        .coerceIn(0L, 2500L)
+                                val liveMs = c.positionMs + elapsed * c.speed
+                                liveProgress.floatValue = (liveMs / c.durationMs).coerceIn(0f, 1f)
+                            }
+                        }
                     }
+                } finally {
+                    frameLoopActive = false
                 }
             }
         }
@@ -1761,7 +1846,7 @@ private fun MiniProgress(state: PlaybackState, palette: ColorScheme, vm: LadView
                 modifier = Modifier.fillMaxWidth().height(6.dp),
                 color = palette.primary,
                 trackColor = palette.primary.copy(alpha = 0.16f),
-                amplitude = { if (clock.playing && settings.animations) 0.55f else 0f },
+                amplitude = { if (visible && clock.playing && settings.animations) 0.55f else 0f },
                 wavelength = 18.dp,
             )
         } else {
@@ -1776,33 +1861,43 @@ private fun MiniProgress(state: PlaybackState, palette: ColorScheme, vm: LadView
 }
 
 @Composable
-private fun MiniTime(state: PlaybackState, palette: ColorScheme, vm: LadViewModel?) {
+private fun MiniTime(
+    state: PlaybackState,
+    palette: ColorScheme,
+    vm: LadViewModel?,
+    visible: Boolean = true,
+) {
     val settings = LocalLadSettings.current
     val owner = LocalLifecycleOwner.current
-    val clock = if (vm != null) vm.playback.state.collectAsStateWithLifecycle().value else state
+    val clockFlow =
+        remember(vm, visible) {
+            if (vm != null && visible) vm.playback.state else kotlinx.coroutines.flow.emptyFlow()
+        }
+    val clock = clockFlow.collectAsStateWithLifecycle(state).value
+    val latestClock by rememberUpdatedState(clock)
     val liveMs by
         produceState(
             clock.positionMs,
+            visible,
             clock.playing,
-            clock.positionMs,
-            clock.positionTimestampMs,
+            clock.current?.id,
             clock.durationMs,
-            clock.speed,
             settings.animations,
             owner,
         ) {
-            value = clock.positionMs
-            if (clock.playing && clock.durationMs > 0) {
+            value = latestClock.positionMs
+            if (visible && clock.playing && clock.durationMs > 0) {
                 owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                     while (isActive) {
-                        value = livePositionMs(clock)
+                        value = livePositionMs(latestClock)
                         kotlinx.coroutines.delay(250L)
                     }
                 }
             }
         }
+    val displayedMs = if (visible && clock.playing && clock.durationMs > 0) liveMs else clock.positionMs
     Text(
-        "${duration(liveMs)} · ${duration(clock.durationMs)}",
+        "${duration(displayedMs)} · ${duration(clock.durationMs)}",
         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
         color = palette.primary,
     )

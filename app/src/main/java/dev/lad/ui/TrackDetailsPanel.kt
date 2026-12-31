@@ -108,7 +108,7 @@ fun TrackDetailsPanel(track: Track, history: List<Listen>, vm: LadViewModel, onC
                     Modifier.weight(1f),
                 )
             }
-            InfoTile(strings[R.string.album], editedTrack.album)
+            InfoTile(strings[R.string.album], strings.metadata(editedTrack.album))
             SectionTitle(strings[R.string.your_history])
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Metric(
@@ -165,9 +165,14 @@ fun TrackDetailsPanel(track: Track, history: List<Listen>, vm: LadViewModel, onC
             )
             InfoTile(
                 strings[R.string.location],
-                strings.folder(dev.lad.domain.FolderRules.folder(track.path)) +
-                    "/" +
-                    details?.filename.orEmpty(),
+                buildString {
+                    append(strings.folder(dev.lad.domain.FolderRules.folder(track.path)))
+                    val file = details?.filename.orEmpty()
+                    if (file.isNotBlank()) {
+                        append("/")
+                        append(file)
+                    }
+                },
             )
             error?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
             Button(
@@ -193,7 +198,11 @@ fun TrackDetailsPanel(track: Track, history: List<Listen>, vm: LadViewModel, onC
                 ) {
                     Icon(Icons.Default.Image, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(strings[R.string.track_artwork], maxLines = 1)
+                    Text(
+                        strings[R.string.track_artwork],
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
                 }
                 FilledTonalButton(
                     {
@@ -205,7 +214,11 @@ fun TrackDetailsPanel(track: Track, history: List<Listen>, vm: LadViewModel, onC
                 ) {
                     Icon(Icons.Default.Album, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(strings[R.string.album_artwork], maxLines = 1)
+                    Text(
+                        strings[R.string.album_artwork],
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
                 }
             }
             val currentDetails = details
@@ -253,28 +266,42 @@ fun TrackDetailsPanel(track: Track, history: List<Listen>, vm: LadViewModel, onC
                     OutlinedTextField(
                         title,
                         { title = it },
+                        modifier = Modifier.fillMaxWidth(),
                         label = { Text(strings[R.string.name]) },
+                        singleLine = true,
                     )
                     OutlinedTextField(
                         artist,
                         { artist = it },
+                        modifier = Modifier.fillMaxWidth(),
                         label = { Text(strings[R.string.artist]) },
+                        singleLine = true,
                     )
                     OutlinedTextField(
                         album,
                         { album = it },
+                        modifier = Modifier.fillMaxWidth(),
                         label = { Text(strings[R.string.album]) },
+                        singleLine = true,
                     )
                     OutlinedTextField(
                         year,
-                        { year = it },
+                        { year = it.filter { ch -> ch.isDigit() }.take(4) },
+                        modifier = Modifier.fillMaxWidth(),
                         label = { Text(strings[R.string.year]) },
                         singleLine = true,
+                        keyboardOptions =
+                            androidx.compose.foundation.text.KeyboardOptions(
+                                keyboardType =
+                                    androidx.compose.ui.text.input.KeyboardType.Number
+                            ),
                     )
                     OutlinedTextField(
                         genre,
                         { genre = it },
+                        modifier = Modifier.fillMaxWidth(),
                         label = { Text(strings[R.string.genre]) },
+                        singleLine = true,
                     )
                 }
             },
@@ -296,7 +323,7 @@ fun TrackDetailsPanel(track: Track, history: List<Listen>, vm: LadViewModel, onC
                                             },
                                             year.toIntOrNull()?.coerceIn(0, 9999) ?: 0,
                                             genre.trim(),
-                                            editedTrack.customArtwork,
+                                            null,
                                         ),
                                     )
                                 }

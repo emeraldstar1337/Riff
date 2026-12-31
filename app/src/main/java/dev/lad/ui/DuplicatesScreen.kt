@@ -36,6 +36,7 @@ fun DuplicatesScreen(tracks: List<Track>, vm: LadViewModel) {
                 {
                     busy = true
                     done = false
+                    error = null
                     scope.launch {
                         try {
                             attempt {
@@ -106,7 +107,7 @@ fun DuplicatesScreen(tracks: List<Track>, vm: LadViewModel) {
                                         groups =
                                             groups
                                                 .map { rows -> rows.filter { it.id != t.id } }
-                                                .filter { it.isNotEmpty() }
+                                                .filter { it.size >= 2 }
                                     },
                                     shapes = ButtonDefaults.shapes(),
                                 ) {
@@ -134,8 +135,22 @@ fun DuplicatesScreen(tracks: List<Track>, vm: LadViewModel) {
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             ListItem(
-                                headlineContent = { Text(edit.title) },
-                                supportingContent = { Text(edit.artist) },
+                                headlineContent = {
+                                    Text(
+                                        strings.metadata(edit.title),
+                                        maxLines = 1,
+                                        overflow =
+                                            androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    )
+                                },
+                                supportingContent = {
+                                    Text(
+                                        strings.metadata(edit.artist),
+                                        maxLines = 1,
+                                        overflow =
+                                            androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    )
+                                },
                                 colors =
                                     ListItemDefaults.colors(
                                         containerColor = androidx.compose.ui.graphics.Color.Transparent

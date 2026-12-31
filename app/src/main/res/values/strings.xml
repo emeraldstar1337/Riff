@@ -484,7 +484,7 @@
   <string name="mono">"Mono"</string>
   <string name="stereo">"Stereo"</string>
   <string name="location">"Location"</string>
-  <string name="edit_tags">"  Edit tags"</string>
+  <string name="edit_tags">"Edit tags"</string>
   <string name="track_artwork">"Track artwork"</string>
   <string name="album_artwork">"Album artwork"</string>
   <string name="writing_tags">"Writing tags…"</string>

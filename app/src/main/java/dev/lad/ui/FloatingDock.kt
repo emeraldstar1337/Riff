@@ -177,11 +177,11 @@ private fun ExpressiveNavDestination(
             if (animations) MaterialTheme.motionScheme.fastEffectsSpec() else snap(),
             label = "nav pill alpha",
         )
-    val pillWidth by
-        animateDpAsState(
-            if (active) 56.dp else 28.dp,
+    val pillScaleX by
+        animateFloatAsState(
+            if (active) 1f else 0.5f,
             if (animations) MaterialTheme.motionScheme.fastSpatialSpec() else snap(),
-            label = "nav pill width",
+            label = "nav pill scale",
         )
     val iconScale by
         animateFloatAsState(
@@ -198,8 +198,10 @@ private fun ExpressiveNavDestination(
         )
     val labelTint by
         animateColorAsState(
-            if (active) MaterialTheme.colorScheme.secondary
-            else MaterialTheme.colorScheme.onSurfaceVariant,
+            if (active) {
+                if (horizontal) MaterialTheme.colorScheme.onSecondaryContainer
+                else MaterialTheme.colorScheme.secondary
+            } else MaterialTheme.colorScheme.onSurfaceVariant,
             if (animations) MaterialTheme.motionScheme.fastEffectsSpec() else snap(),
             label = "nav label tint",
         )
@@ -237,7 +239,7 @@ private fun ExpressiveNavDestination(
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else labelTint,
+                color = labelTint,
             )
         }
     } else {
@@ -260,9 +262,12 @@ private fun ExpressiveNavDestination(
         ) {
             Box(Modifier.height(32.dp).width(56.dp), contentAlignment = Alignment.Center) {
                 Box(
-                    Modifier.width(pillWidth)
+                    Modifier.width(56.dp)
                         .height(32.dp)
-                        .graphicsLayer { alpha = pillAlpha }
+                        .graphicsLayer {
+                            scaleX = pillScaleX
+                            alpha = pillAlpha
+                        }
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.secondaryContainer)
                 )

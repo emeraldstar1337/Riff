@@ -466,7 +466,7 @@ private fun LazyListScope.themeSettingsSection(
     }
     item {
         ChoiceChips(
-            settings.accent,
+            if (settings.dynamicColor) "" else settings.accent,
             listOf(
                 "violet" to strings[R.string.iris],
                 "ocean" to strings[R.string.ocean],
@@ -480,10 +480,17 @@ private fun LazyListScope.themeSettingsSection(
         }
     }
     item {
+        val darkActive =
+            when (settings.theme) {
+                "dark" -> true
+                "light" -> false
+                else -> androidx.compose.foundation.isSystemInDarkTheme()
+            }
         SettingSwitch(
             strings[R.string.black_background],
             strings[R.string.deep_black_in_the_dark_theme],
             settings.pureBlack,
+            enabled = darkActive,
         ) {
             onUpdate { current -> current.copy(pureBlack = it) }
         }
@@ -568,16 +575,25 @@ private fun LazyListScope.shapesSettingsSection(
     }
     item { SectionTitle(strings[R.string.cover_transition]) }
     item {
-        ChoiceChips(
-            settings.coverTransition,
-            listOf(
-                "fade" to strings[R.string.fade_transition],
-                "zoom" to strings[R.string.zoom_transition],
-                "cards" to strings[R.string.cards_transition],
-                "morph" to strings[R.string.morph_transition],
-            ),
-        ) { value ->
-            onUpdate { it.copy(coverTransition = value) }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            ChoiceChips(
+                settings.coverTransition,
+                listOf(
+                    "fade" to strings[R.string.fade_transition],
+                    "zoom" to strings[R.string.zoom_transition],
+                ),
+            ) { value ->
+                onUpdate { it.copy(coverTransition = value) }
+            }
+            ChoiceChips(
+                settings.coverTransition,
+                listOf(
+                    "cards" to strings[R.string.cards_transition],
+                    "morph" to strings[R.string.morph_transition],
+                ),
+            ) { value ->
+                onUpdate { it.copy(coverTransition = value) }
+            }
         }
     }
     item {
@@ -838,7 +854,7 @@ private fun LazyListScope.navigationSettingsSection(
         mapOf(
             "home" to strings[R.string.home],
             "library" to strings[R.string.music],
-            "playlists" to strings[R.string.playlists],
+            "playlists" to strings[R.string.collections],
             "stats" to strings[R.string.history],
         )
     val selected = settings.navigationTabs.split(',').filter { it in names }.distinct()
@@ -980,6 +996,9 @@ private fun LazyListScope.audioSettingsSection(
             0.5f..2f,
             29,
             enabled = !settings.bitPerfect,
+            formatDraft = {
+                strings.format(R.string.playback_speed_value, (it * 20).roundToInt() / 20f)
+            },
         ) {
             onUpdate { current -> current.copy(speed = (it * 20).roundToInt() / 20f) }
         }
@@ -999,8 +1018,12 @@ private fun LazyListScope.audioSettingsSection(
             0f..12f,
             11,
             enabled = !settings.bitPerfect,
+            formatDraft = {
+                val sec = it.roundToInt()
+                if (sec == 0) strings[R.string.off] else strings.format(R.string.s, sec)
+            },
         ) {
-            onUpdate { current -> current.copy(crossfadeSeconds = it.toInt()) }
+            onUpdate { current -> current.copy(crossfadeSeconds = it.roundToInt()) }
         }
     }
     item {
@@ -1065,10 +1088,15 @@ private fun LazyListScope.librarySettingsSection(
     item {
         SettingsSlider(
             strings[R.string.minimum_duration],
-            strings.format(R.string.s, settings.minimumSeconds),
+            if (settings.minimumSeconds == 0) strings[R.string.off]
+            else strings.format(R.string.s, settings.minimumSeconds),
             settings.minimumSeconds.toFloat(),
             0f..120f,
             23,
+            formatDraft = {
+                val sec = it.roundToInt()
+                if (sec == 0) strings[R.string.off] else strings.format(R.string.s, sec)
+            },
         ) {
             onUpdate { current -> current.copy(minimumSeconds = it.roundToInt()) }
         }

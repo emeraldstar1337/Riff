@@ -18,11 +18,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import dev.lad.R
 import dev.lad.data.*
 import dev.lad.i18n.rememberText
@@ -215,11 +217,18 @@ fun PlaylistScreen(
     var rename by remember { mutableStateOf(false) }
     var delete by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
-    var localOrder by remember(p.id, p.tracks) { mutableStateOf(p.tracks.distinct()) }
+    var localOrder by remember(p.id) { mutableStateOf(p.tracks.distinct()) }
     var dragId by remember { mutableStateOf<Long?>(null) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
+    var reordered by remember { mutableStateOf(false) }
+    LaunchedEffect(p.tracks, dragId) {
+        if (dragId == null) localOrder = p.tracks.distinct()
+    }
+    val listState = rememberLazyListState()
     val latestPlaylist by rememberUpdatedState(p)
-    val rowHeight = with(LocalDensity.current) { 78.dp.toPx() }
+    val density = LocalDensity.current
+    val fallbackRowHeight = with(density) { 78.dp.toPx() }
+    val itemSpacingPx = with(density) { 3.dp.toPx() }
     val lookup = remember(tracks) { tracks.associateBy { it.id } }
     val latestLookup by rememberUpdatedState(lookup)
     val available = remember(localOrder, lookup) { localOrder.mapNotNull { lookup[it] } }
@@ -236,7 +245,8 @@ fun PlaylistScreen(
             }
         }
     LazyColumn(
-        Modifier.fillMaxSize(),
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -348,13 +358,21 @@ fun PlaylistScreen(
                 )
             }
         itemsIndexed(available, key = { _, t -> t.id }) { idx, t ->
+            val isDragging = t.id == dragId
             TrackRow(
                 t,
                 t.id == current,
                 { vm.play(t, available, p.name) },
                 { vm.favorite(t) },
                 { onAdd(t) },
-                modifier = Modifier.animateItem(),
+                modifier =
+                    Modifier.then(if (isDragging) Modifier else Modifier.animateItem())
+                        .zIndex(if (isDragging) 1f else 0f)
+                        .graphicsLayer {
+                            translationY = if (isDragging) dragOffset else 0f
+                            scaleX = if (isDragging) 1.02f else 1f
+                            scaleY = if (isDragging) 1.02f else 1f
+                        },
                 shape = segmentedItemShape(idx, available.size),
                 trailing = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -379,21 +397,37 @@ fun PlaylistScreen(
                                     onDragStart = {
                                         dragId = t.id
                                         dragOffset = 0f
+                                        reordered = false
                                     },
                                     onDragEnd = {
                                         dragId = null
-                                        vm.savePlaylist(latestPlaylist.copy(tracks = localOrder))
+                                        dragOffset = 0f
+                                        if (reordered && localOrder != latestPlaylist.tracks) {
+                                            vm.savePlaylist(latestPlaylist.copy(tracks = localOrder))
+                                        }
+                                        reordered = false
                                     },
                                     onDragCancel = {
                                         dragId = null
-                                        vm.savePlaylist(latestPlaylist.copy(tracks = localOrder))
+                                        dragOffset = 0f
+                                        if (reordered && localOrder != latestPlaylist.tracks) {
+                                            vm.savePlaylist(latestPlaylist.copy(tracks = localOrder))
+                                        }
+                                        reordered = false
                                     },
                                     onDrag = { change, amount ->
                                         change.consume()
                                         dragOffset += amount.y
+                                        val rowHeight =
+                                            listState.layoutInfo.visibleItemsInfo
+                                                .firstOrNull { it.key == t.id }
+                                                ?.size
+                                                ?.toFloat()
+                                                ?.takeIf { it > 0f } ?: fallbackRowHeight
+                                        val stride = rowHeight + itemSpacingPx
                                         val direction =
-                                            if (dragOffset > rowHeight) 1
-                                            else if (dragOffset < -rowHeight) -1 else 0
+                                            if (dragOffset > stride) 1
+                                            else if (dragOffset < -stride) -1 else 0
                                         if (direction != 0) {
                                             val activeId = dragId
                                             val from = localOrder.indexOf(activeId)
@@ -409,7 +443,8 @@ fun PlaylistScreen(
                                                     val next = localOrder.toMutableList()
                                                     next.add(to, next.removeAt(from))
                                                     localOrder = next
-                                                    dragOffset -= direction * rowHeight
+                                                    dragOffset -= direction * stride
+                                                    reordered = true
                                                 }
                                             }
                                         }

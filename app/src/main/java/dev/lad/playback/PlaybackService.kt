@@ -50,8 +50,14 @@ class PlaybackService : MediaSessionService() {
         get() = active.player
 
     private var spare: Slot? = null
+    private var fadeActive = false
     private var fadeListen: ListeningSession? = null
     private var fadeFraction = 0f
+    private var fadeAnchorElapsedMs = 0L
+    private var fadeTotalMs = 0L
+    private var fadePausedElapsedMs = 0L
+    private var fadeJob: Job? = null
+    private var failedFadeNextId: Long? = null
     private lateinit var session: MediaSession
     private val audioAttributes =
         AudioAttributes.Builder()
@@ -105,13 +111,10 @@ class PlaybackService : MediaSessionService() {
     private var wasPlaying = false
     private val journal = QueueHistory()
     private val wakeups = Channel<Unit>(Channel.CONFLATED)
-    private val saves = Channel<Pair<QueueSnapshot, List<QueueRevision>>>(Channel.CONFLATED)
-    private val soundWrites = Channel<Pair<String, SoundProfile>>(Channel.UNLIMITED)
     private var runId = UUID.randomUUID().toString()
     private var runStarted = System.currentTimeMillis()
     private var runTotal = 0L
     private var pausedAt = 0L
-    private val listenWrites = Channel<Any?>(Channel.UNLIMITED)
 
     override fun onCreate() {
         super.onCreate()
@@ -178,36 +181,6 @@ class PlaybackService : MediaSessionService() {
                     }
                 )
                 .build()
-        app.persistenceScope.launch {
-            for ((snapshot, history) in saves) persist { app.settings.saveQueue(snapshot, history) }
-        }
-        app.persistenceScope.launch {
-            for (row in listenWrites) persist {
-                when (row) {
-                    null -> {
-                        app.database.withTransaction {
-                            app.music.dao.clearStatistics()
-                            app.music.dao.clearRuns()
-                        }
-                    }
-                    is Listen -> app.music.dao.saveListen(row)
-                    is PlaybackRun -> app.music.dao.saveRun(row)
-                }
-            }
-        }
-        app.persistenceScope.launch {
-            for (first in soundWrites) {
-                delay(250)
-                val pending = mutableMapOf(first.first to first.second)
-                while (true) {
-                    val next = soundWrites.tryReceive().getOrNull() ?: break
-                    pending[next.first] = next.second
-                }
-                pending.forEach { (device, profile) ->
-                    persist { app.settings.updateAudioProfile(device, profile) }
-                }
-            }
-        }
         scope.launch {
             try {
                 journal.load(app.settings.queueHistory.first())
@@ -285,14 +258,20 @@ class PlaybackService : MediaSessionService() {
                         applyAudioPolicy()
                         wakeups.trySend(Unit)
                     }
-                    if (fadeChanged || bitChanged) {
+                    if (fadeChanged || bitChanged || previous.speed != next.speed) {
+                        failedFadeNextId = null
                         cancelFade()
-                        prepareFade()
+                        if (!(bitChanged && (hadNativeOutput || usb.hasNativeOutput))) {
+                            prepareFade()
+                        }
                     }
                     if (bitChanged) {
                         app.playback.publishLevels(List(24) { 0f })
                         if (hadNativeOutput || usb.hasNativeOutput) restartAudioOutput()
                         else publish()
+                    }
+                    if (previous.coverShape != next.coverShape) {
+                        dev.lad.widget.RiffWidget.refresh(this@PlaybackService)
                     }
                     if (next.statistics && listen == null && player.isPlaying) beginListen()
                 }
@@ -310,6 +289,7 @@ class PlaybackService : MediaSessionService() {
                     }
                     .distinctUntilChanged()
                     .collect { rows ->
+                        alignQueueWithPlayer()
                         val allowed = rows.associateBy { it.id }
                         val old = queue.state
                         val kept = old.entries.withIndex().filter { it.value.trackId in allowed }
@@ -337,11 +317,18 @@ class PlaybackService : MediaSessionService() {
                                     playbackMs = if (currentKept >= 0) player.currentPosition else 0,
                                 )
                             )
-                            cancelFade()
                             if (kept.isEmpty()) {
+                                cancelFade()
                                 player.stop()
                                 player.clearMediaItems()
-                            } else rebuild(player.playWhenReady, queue.state.playbackMs)
+                            } else if (currentRemoved || currentKept < 0) {
+                                cancelFade()
+                                rebuild(player.playWhenReady, queue.state.playbackMs)
+                            } else {
+                                failedFadeNextId = null
+                                if (spare != null) cancelFade()
+                                reorderQueue()
+                            }
                             if (currentRemoved && kept.isNotEmpty()) beginListen()
                             save()
                         }
@@ -368,21 +355,34 @@ class PlaybackService : MediaSessionService() {
             while (isActive) {
                 val nowBefore = SystemClock.elapsedRealtime()
                 val fade =
-                    PlaybackPowerPolicy.fadeWindow(effectiveFade, player.duration, effectiveSpeed)
+                    if (spare != null)
+                        Crossfade.effectiveDurationMs(
+                            effectiveFade,
+                            player.duration,
+                            spare?.player?.duration ?: 0L,
+                            effectiveSpeed,
+                        )
+                    else
+                        PlaybackPowerPolicy.fadeWindow(
+                            effectiveFade,
+                            player.duration,
+                            effectiveSpeed,
+                        )
                 val remaining =
                     if (player.duration > 0) player.duration - player.currentPosition
                     else Long.MAX_VALUE
                 val preparation =
                     if (
                         fade > 0 &&
-                            fadeListen == null &&
+                            !fadeActive &&
                             queue.state.repeat != RepeatMode.ONE &&
-                            queue.state.index + 1 < queue.state.entries.size &&
+                            (queue.state.index + 1 < queue.state.entries.size ||
+                                queue.state.repeat == RepeatMode.QUEUE) &&
                             remaining != Long.MAX_VALUE
                     )
                         (remaining / effectiveSpeed.coerceAtLeast(0.25f) -
                                 fade -
-                                if (spare == null) 2500 else 0)
+                                if (spare == null) 4500 else 0)
                             .toLong()
                     else null
                 val nextLyric = app.playback.lyricsDeadline.value
@@ -392,18 +392,30 @@ class PlaybackService : MediaSessionService() {
                         ((nextLyric - player.currentPosition) / effectiveSpeed.coerceAtLeast(0.25f))
                             .toLong()
                             .coerceIn(50, 1000)
-                val interval =
+                val baseInterval =
                     PlaybackPowerPolicy.waitMs(
                         player.isPlaying,
                         app.playback.uiVisible.value,
                         app.playback.lyricsVisible.value,
                         saving(),
-                        fadeListen != null,
+                        fadeActive,
                         nowBefore - checkpoint,
                         if (sleepUntil > 0) sleepUntil - nowBefore else null,
                         preparation,
                         lyricsDelay,
                     )
+                val spareReady = spare?.player?.playbackState == Player.STATE_READY
+                val interval =
+                    if (
+                        player.isPlaying &&
+                            spare != null &&
+                            !fadeActive &&
+                            fade > 0L &&
+                            preparation != null &&
+                            preparation < 250L
+                    )
+                        minOf(baseInterval, if (spareReady) preparation.coerceAtLeast(25L) else 200L)
+                    else baseInterval
                 val timedOut =
                     if (interval == Long.MAX_VALUE) {
                         wakeups.receive()
@@ -593,13 +605,14 @@ class PlaybackService : MediaSessionService() {
                     if (!::active.isInitialized || slot !== active || syncing) return
                     if (
                         reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
-                            fadeListen != null &&
+                            fadeActive &&
                             spare?.player?.currentMediaItem?.mediaId == item?.mediaId
                     ) {
                         commitFade()
                         return
                     }
                     cancelFade()
+                    failedFadeNextId = null
                     flushListen()
                     recoveredTrackId = null
                     slot.gainTag = null
@@ -629,9 +642,23 @@ class PlaybackService : MediaSessionService() {
                         pausedAt = 0
                     } else if (!p.playWhenReady) pausedAt = SystemClock.elapsedRealtime()
                     if (isPlaying && listen == null) beginListen()
-                    if (fadeListen != null) spare?.player?.playWhenReady = isPlaying
+                    if (fadeActive) {
+                        if (isPlaying) {
+                            fadeAnchorElapsedMs =
+                                SystemClock.elapsedRealtime() - fadePausedElapsedMs
+                            spare?.player?.playWhenReady = true
+                            startFadeLoop()
+                        } else {
+                            fadeJob?.cancel()
+                            fadeJob = null
+                            fadePausedElapsedMs =
+                                (SystemClock.elapsedRealtime() - fadeAnchorElapsedMs)
+                                    .coerceAtLeast(0L)
+                            spare?.player?.playWhenReady = false
+                        }
+                    }
                     if (!isPlaying) {
-                        if (fadeListen == null) cancelFade()
+                        if (!fadeActive) cancelFade()
                         app.playback.publishLevels(List(24) { 0f })
                         flushListen()
                         save()
@@ -656,13 +683,27 @@ class PlaybackService : MediaSessionService() {
                 }
 
                 override fun onPlayerError(e: PlaybackException) {
-                    if (!::active.isInitialized || slot !== active) return
+                    if (!::active.isInitialized) return
+                    if (slot === spare) {
+                        failedFadeNextId =
+                            queue.state.entries.getOrNull(queue.state.index + 1)?.trackId
+                        cancelFade()
+                        return
+                    }
+                    if (slot !== active) return
                     cancelFade()
                     val currentId = queue.state.current?.trackId
                     val recoverable = isRecoverableAudioError(e.errorCode)
                     if (recoverable && currentId != null && recoveredTrackId != currentId) {
                         recoveredTrackId = currentId
-                        offloadBlocked = true
+                        if (
+                            e.errorCode ==
+                                PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED ||
+                                e.errorCode ==
+                                    PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED
+                        ) {
+                            offloadBlocked = true
+                        }
                         error = null
                         val resumePos =
                             player.currentPosition.coerceAtLeast(queue.state.playbackMs)
@@ -708,32 +749,9 @@ class PlaybackService : MediaSessionService() {
         }
         if (action !in listOf("sleep", "clearStats", "sound", "toggle", "enqueueNext")) cancelFade()
         alignQueueWithPlayer()
-        if (action in listOf("start", "insert", "enqueueNext", "shuffle", "repeat", "remove", "move")) {
-            if (action == "remove")
-                require(
-                    args.getInt("index") > queue.state.index &&
-                        args.getInt("index") in queue.state.entries.indices
-                )
-            if (action == "move")
-                require(
-                    args.getInt("from") > queue.state.index &&
-                        args.getInt("to") > queue.state.index &&
-                        args.getInt("from") in queue.state.entries.indices &&
-                        args.getInt("to") in queue.state.entries.indices
-                )
+        fun recordJournal(label: String) {
             queue.savePosition(player.currentPosition)
-            journal.record(
-                when (action) {
-                    "remove" -> strings[R.string.remove_track]
-                    "move" -> strings[R.string.reorder_tracks]
-                    "shuffle" -> strings[R.string.shuffle]
-                    "repeat" -> strings[R.string.repeat_mode]
-                    "insert" -> strings[R.string.manual_selection]
-                    "enqueueNext" -> strings[R.string.play_next]
-                    else -> strings[R.string.new_queue]
-                },
-                queue.state,
-            )
+            journal.record(label, queue.state)
         }
         when (action) {
             "next" -> {
@@ -745,12 +763,13 @@ class PlaybackService : MediaSessionService() {
                 else if (player.hasPreviousMediaItem()) player.seekToPreviousMediaItem()
             }
             "toggle" -> {
-                if (player.playWhenReady) player.pause()
-                else if (player.playbackState == Player.STATE_ENDED) {
+                if (player.playbackState == Player.STATE_ENDED) {
                     flushListen()
                     withSyncing { player.seekTo(0) }
                     beginListen()
                     player.play()
+                } else if (player.playWhenReady) {
+                    player.pause()
                 } else {
                     if (player.playbackState == Player.STATE_IDLE) player.prepare()
                     player.play()
@@ -820,7 +839,7 @@ class PlaybackService : MediaSessionService() {
                     active.gain.dsp.profile = profile
                     spare?.gain?.dsp?.profile = profile
                 }
-                soundWrites.trySend(device to profile)
+                app.soundWrites.trySend(device to profile)
                 applyAudioPolicy()
             }
             "start" -> {
@@ -833,6 +852,7 @@ class PlaybackService : MediaSessionService() {
                     (args.getLongArray("ids")?.toList() ?: emptyList()).filter { it in tracks }
                 val selected = args.getLong("selected")
                 require(selected in ids) { strings[R.string.this_track_is_no_longer_available] }
+                recordJournal(strings[R.string.new_queue])
                 flushListen()
                 queue.start(
                     ids,
@@ -858,6 +878,7 @@ class PlaybackService : MediaSessionService() {
                     ?.takeIf { it.available && eligible(it, settings) }
                     ?.let { tracks = tracks + (id to it) }
                     ?: error(strings[R.string.track_unavailable])
+                recordJournal(strings[R.string.manual_selection])
                 val existing =
                     if (!queue.state.shuffle && id in queue.state.source)
                         queue.state.entries.indexOfFirst {
@@ -887,6 +908,7 @@ class PlaybackService : MediaSessionService() {
                     ?.takeIf { it.available && eligible(it, settings) }
                     ?.let { tracks = tracks + (id to it) }
                     ?: error(strings[R.string.track_unavailable])
+                recordJournal(strings[R.string.play_next])
                 val wasEmpty = queue.state.current == null
                 queue.enqueueNext(id)
                 if (wasEmpty) {
@@ -900,10 +922,12 @@ class PlaybackService : MediaSessionService() {
                 }
             }
             "shuffle" -> {
+                recordJournal(strings[R.string.shuffle])
                 queue.toggleShuffle(args.getBoolean("enabled"))
                 reorderQueue()
             }
             "repeat" -> {
+                recordJournal(strings[R.string.repeat_mode])
                 val next =
                     RepeatMode.entries[(queue.state.repeat.ordinal + 1) % RepeatMode.entries.size]
                 queue.setRepeat(next)
@@ -924,7 +948,7 @@ class PlaybackService : MediaSessionService() {
                 runStarted = System.currentTimeMillis()
                 listen = null
                 fadeListen = null
-                listenWrites.trySend(null)
+                app.listenWrites.trySend(null)
                 beginListen()
             }
             "sleep" ->
@@ -934,12 +958,22 @@ class PlaybackService : MediaSessionService() {
                     else 0
             "remove" -> {
                 val index = args.getInt("index")
+                require(index > queue.state.index && index in queue.state.entries.indices)
+                recordJournal(strings[R.string.remove_track])
                 queue.removeUpcoming(index)
                 player.removeMediaItem(index)
             }
             "move" -> {
                 val from = args.getInt("from")
                 val to = args.getInt("to")
+                require(
+                    from > queue.state.index &&
+                        to > queue.state.index &&
+                        from in queue.state.entries.indices &&
+                        to in queue.state.entries.indices &&
+                        queue.state.entries[from].cycle == queue.state.entries[to].cycle
+                )
+                recordJournal(strings[R.string.reorder_tracks])
                 queue.moveUpcoming(from, to)
                 player.moveMediaItem(from, to)
             }
@@ -1017,7 +1051,7 @@ class PlaybackService : MediaSessionService() {
             liveProfiles[deviceKey] ?: SoundProfiles.read(settings.audioProfiles, deviceKey)
         if (::active.isInitialized) {
             applyAudioPolicy()
-            publish()
+            if (ready.isCompleted) publish()
             if (usbChanged && settings.bitPerfect && ready.isCompleted) {
                 if (
                     settings.pauseOnDisconnect && usb.state().status == BitPerfectStatus.CONNECT_USB
@@ -1042,10 +1076,13 @@ class PlaybackService : MediaSessionService() {
         if (!::active.isInitialized) return
         active.gain.bypassed = settings.bitPerfect
         spare?.gain?.bypassed = settings.bitPerfect
-        active.gain.dsp.profile =
+        val activeProfile =
             if (settings.bitPerfect) SoundProfile()
             else liveProfiles[deviceKey] ?: SoundProfiles.read(settings.audioProfiles, deviceKey)
+        active.gain.dsp.profile = activeProfile
+        spare?.gain?.dsp?.profile = activeProfile
         updateGain(active)
+        spare?.let { updateGain(it) }
         val meter =
             app.playback.uiVisible.value &&
                 app.playback.meterVisible.value &&
@@ -1209,7 +1246,11 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (!::active.isInitialized || (!player.playWhenReady && !player.isPlaying)) {
+        if (
+            !::active.isInitialized ||
+                player.playbackState == Player.STATE_ENDED ||
+                (!player.playWhenReady && !player.isPlaying)
+        ) {
             save()
             stopSelf()
         }
@@ -1270,76 +1311,151 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun prepareFade() {
-        if (
-            effectiveFade <= 0 ||
-                queue.state.repeat == RepeatMode.ONE ||
-                queue.state.index + 1 >= queue.state.entries.size
-        )
-            return
-        if (
-            spare != null ||
-                !PlaybackPowerPolicy.prepareIncoming(
-                    player.isPlaying,
-                    player.duration - player.currentPosition,
-                    PlaybackPowerPolicy.fadeWindow(effectiveFade, player.duration, effectiveSpeed),
-                    effectiveSpeed,
-                )
-        )
-            return
+        if (effectiveFade <= 0 || queue.state.repeat == RepeatMode.ONE) return
+        if (queue.state.index + 1 >= queue.state.entries.size) extendQueue()
+        if (queue.state.index + 1 >= queue.state.entries.size) return
+        if (spare != null || !player.isPlaying || player.duration <= 0L) return
+        val fade = PlaybackPowerPolicy.fadeWindow(effectiveFade, player.duration, effectiveSpeed)
+        if (fade < 600L) return
+        val remaining = (player.duration - player.currentPosition).coerceAtLeast(0L)
+        val safeSpeed = effectiveSpeed.coerceAtLeast(0.25f)
+        if (remaining / safeSpeed > fade + 4500L) return
 
         val items = mediaItemsFor(queue.state.entries)
         val nextIndex = queue.state.index + 1
         if (nextIndex !in items.indices) return
+        val nextTrackId = queue.state.entries.getOrNull(nextIndex)?.trackId
+        if (nextTrackId != null && nextTrackId == failedFadeNextId) return
         incomingPrepared = true
+        val activeProfile =
+            if (settings.bitPerfect) SoundProfile()
+            else liveProfiles[deviceKey] ?: SoundProfiles.read(settings.audioProfiles, deviceKey)
         spare =
             createSlot(false).also { slot ->
                 slot.player.volume = 0f
+                slot.player.repeatMode = Player.REPEAT_MODE_OFF
                 slot.player.setPlaybackSpeed(effectiveSpeed)
+                slot.gain.bypassed = settings.bitPerfect
+                slot.gain.dsp.profile = activeProfile
+                updateGain(slot)
                 slot.player.setMediaItems(items, nextIndex, 0)
                 slot.player.prepare()
             }
     }
 
+    private fun startFadeLoop() {
+        fadeJob?.cancel()
+        fadeJob =
+            scope.launch {
+                while (isActive && fadeActive && ::active.isInitialized && player.isPlaying) {
+                    stepFade()
+                    delay(16L)
+                }
+            }
+    }
+
     private fun updateFade() {
-        if (effectiveFade <= 0 || !player.isPlaying || player.duration <= 0) return
+        if (effectiveFade <= 0 || !player.isPlaying || player.duration <= 0L) return
         val next = spare ?: return
         val fadeMs =
-            minOf(
-                effectiveFade * 1000L,
-                (player.duration / effectiveSpeed / 2).toLong().coerceAtLeast(1),
+            Crossfade.effectiveDurationMs(
+                effectiveFade,
+                player.duration,
+                next.player.duration,
+                effectiveSpeed,
             )
-        val fraction =
-            Crossfade.fraction(player.duration - player.currentPosition, effectiveSpeed, fadeMs)
-        if (fraction <= 0f || next.player.playbackState != Player.STATE_READY) return
-        if (fadeListen == null) {
-            fadeListen = newListen(queue.state.entries.getOrNull(queue.state.index + 1)?.trackId)
-            next.player.play()
+        if (fadeMs <= 0L) {
+            cancelFade()
+            return
         }
+        if (!fadeActive) {
+            val remaining = (player.duration - player.currentPosition).coerceAtLeast(0L)
+            val rawFraction = Crossfade.fraction(remaining, effectiveSpeed, fadeMs)
+            if (rawFraction <= 0f || next.player.playbackState != Player.STATE_READY) return
+            val safeSpeed = effectiveSpeed.coerceAtLeast(0.25f)
+            val remainingRealMs = (remaining / safeSpeed).toLong()
+            if (remainingRealMs < 350L) {
+                cancelFade()
+                return
+            }
+            fadeActive = true
+            fadeAnchorElapsedMs = SystemClock.elapsedRealtime()
+            fadeTotalMs = remainingRealMs.coerceAtMost(fadeMs)
+            fadePausedElapsedMs = 0L
+            fadeFraction = 0f
+            fadeListen = newListen(queue.state.entries.getOrNull(queue.state.index + 1)?.trackId)
+            next.player.volume = 0f
+            updateGain(next)
+            next.player.play()
+            startFadeLoop()
+            return
+        }
+        stepFade()
+    }
+
+    private fun stepFade() {
+        val next = spare ?: return
+        if (!fadeActive || !player.isPlaying || player.duration <= 0L) return
+        val expectedNextId = queue.state.entries.getOrNull(queue.state.index + 1)?.trackId?.toString()
+        if (
+            expectedNextId == null ||
+                next.player.currentMediaItem?.mediaId != expectedNextId ||
+                next.player.playbackState == Player.STATE_IDLE ||
+                next.player.playerError != null
+        ) {
+            cancelFade()
+            return
+        }
+        val elapsedReal = (SystemClock.elapsedRealtime() - fadeAnchorElapsedMs).coerceAtLeast(0L)
+        val remainingMediaMs = (player.duration - player.currentPosition).coerceAtLeast(0L)
+        val safeSpeed = effectiveSpeed.coerceAtLeast(0.25f)
+        val remainingRealMs = (remainingMediaMs / safeSpeed).toLong()
+        val timeFraction =
+            if (fadeTotalMs > 0L) (elapsedReal.toFloat() / fadeTotalMs).coerceIn(0f, 1f) else 1f
+        val fraction = if (remainingRealMs <= 80L) 1f else timeFraction
         fadeFraction = fraction
-        player.volume = 1f - fraction
-        next.player.volume = fraction
+        val (outGain, inGain) = Crossfade.gains(fraction)
+        player.volume = outGain
+        next.player.volume = inGain
+        if (fraction >= 0.995f || remainingRealMs <= 80L) {
+            commitFade()
+        }
     }
 
     private fun commitFade() {
         val next = spare ?: return
+        fadeJob?.cancel()
+        fadeJob = null
         tick()
         writeListen(listen)
         writeListen(fadeListen)
         val old = active
         active = next
         spare = null
+        fadeActive = false
+        failedFadeNextId = null
         incomingPrepared = false
-        listen = fadeListen
+        val nextTrackId = queue.state.entries.getOrNull(next.player.currentMediaItemIndex)?.trackId
+        listen = fadeListen ?: newListen(nextTrackId)
         fadeListen = null
         fadeFraction = 0f
+        fadeAnchorElapsedMs = 0L
+        fadeTotalMs = 0L
+        fadePausedElapsedMs = 0L
 
         withSyncing {
-            session.setPlayer(player)
+            // Silence and detach the outgoing slot BEFORE handing AudioFocus to the incoming slot
+            // so the old slot never enters track B or triggers an AudioFocus ducking glitch.
+            old.player.volume = 0f
+            old.player.pause()
+            old.player.setAudioAttributes(audioAttributes, false)
+            player.volume = 1f
+            player.repeatMode =
+                if (queue.state.repeat == RepeatMode.ONE) Player.REPEAT_MODE_ONE
+                else Player.REPEAT_MODE_OFF
             player.setAudioAttributes(audioAttributes, true)
             player.setHandleAudioBecomingNoisy(settings.pauseOnDisconnect)
-            player.volume = 1f
-            player.repeatMode = Player.REPEAT_MODE_OFF
-            old.player.pause()
+            session.setPlayer(player)
             releaseSlot(old)
         }
         updateRoute()
@@ -1348,6 +1464,11 @@ class PlaybackService : MediaSessionService() {
             queue.setIndex(player.currentMediaItemIndex)
         previousTick = SystemClock.elapsedRealtime()
         wasPlaying = player.isPlaying
+        if (!wasPlaying && !player.playWhenReady) {
+            pausedAt = SystemClock.elapsedRealtime()
+            app.playback.publishLevels(List(24) { 0f })
+            flushListen()
+        }
         extendQueue()
         prepareFade()
         save()
@@ -1355,16 +1476,22 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun cancelFade() {
-        if (spare == null) return
+        fadeJob?.cancel()
+        fadeJob = null
+        if (spare == null && !fadeActive) return
         tick()
         writeListen(fadeListen)
+        fadeActive = false
         fadeListen = null
         fadeFraction = 0f
+        fadeAnchorElapsedMs = 0L
+        fadeTotalMs = 0L
+        fadePausedElapsedMs = 0L
         val old = spare
         spare = null
         incomingPrepared = false
         old?.let(::releaseSlot)
-        player.volume = 1f
+        if (::active.isInitialized) player.volume = 1f
     }
 
     private fun newListen(id: Long?): ListeningSession? =
@@ -1390,7 +1517,7 @@ class PlaybackService : MediaSessionService() {
         val (first, second) =
             Crossfade.split(
                 elapsed,
-                if (fadeListen != null && spare?.player?.isPlaying == true) fadeFraction else 0f,
+                if (fadeActive && spare?.player?.isPlaying == true) fadeFraction else 0f,
             )
         listen?.accrue(first, wasPlaying && settings.statistics)
         fadeListen?.accrue(second, wasPlaying && settings.statistics)
@@ -1402,7 +1529,7 @@ class PlaybackService : MediaSessionService() {
         if (s == null || s.listenedMs <= 0 || !settings.statistics) return
         val t = tracks[s.trackId] ?: return
         s.segments.forEachIndexed { index, segment ->
-            listenWrites.trySend(
+            app.listenWrites.trySend(
                 Listen(
                     "${s.sessionId}:${segment.bucket}",
                     t.id,
@@ -1421,7 +1548,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun flushRun() {
         if (runTotal > 0 && settings.statistics)
-            listenWrites.trySend(PlaybackRun(runId, runStarted, runTotal))
+            app.listenWrites.trySend(PlaybackRun(runId, runStarted, runTotal))
     }
 
     private fun flushListen() {
@@ -1433,7 +1560,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun save() {
         queue.savePosition(player.currentPosition)
-        saves.trySend(queue.state to journal.revisions)
+        app.queueSaves.trySend(queue.state to journal.revisions)
     }
 
     private fun alignQueueWithPlayer() {
@@ -1465,6 +1592,8 @@ class PlaybackService : MediaSessionService() {
                 journal.revisions,
                 bitPerfect = usb.state(),
                 speed = effectiveSpeed,
+                soundProfile = liveProfiles[deviceKey],
+                queueLoaded = ready.isCompleted,
             )
         )
     }
@@ -1481,30 +1610,10 @@ class PlaybackService : MediaSessionService() {
         slot.player.release()
     }
 
-    private suspend fun persist(block: suspend () -> Unit) {
-        var failure: Exception? = null
-        repeat(3) { index ->
-            try {
-                block()
-                return
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                failure = error
-                if (index < 2) delay(500L * (index + 1))
-            }
-        }
-        val message = strings[R.string.save_failed]
-        android.util.Log.w("LadPersistence", message, failure)
-        app.playback.reportError(message)
-        scope.launch {
-            error = message
-            publish()
-        }
-    }
-
     override fun onDestroy() {
         destroying = true
+        fadeJob?.cancel()
+        fadeJob = null
         app.playback.publish(app.playback.state.value.copy(playing = false, loading = false))
         flushListen()
         save()
@@ -1513,9 +1622,6 @@ class PlaybackService : MediaSessionService() {
         releaseSlot(active)
         usb.close()
         session.release()
-        saves.close()
-        listenWrites.close()
-        soundWrites.close()
         scope.cancel()
         super.onDestroy()
     }

@@ -120,4 +120,83 @@ class RecapGeneratorTest {
         assertEquals(2027, endOfSpring.year)
         assertEquals("SPRING:2027", endOfSpring.key)
     }
+
+    @Test
+    fun demoPreservesDistinctAlbumArtistOrderBeforeDuplicates() {
+        fun track(id: Long, title: String, artist: String, album: String) =
+            dev.lad.data.Track(
+                id = id,
+                uri = "content://media/$id",
+                title = title,
+                artist = artist,
+                album = album,
+                albumId = id,
+                durationMs = 180_000L,
+            )
+
+        val library =
+            listOf(
+                track(1, "Track One", "Artist A", "Album One"),
+                track(2, "Track Two Duplicate", "Artist A", "Album One"),
+                track(3, "Track Three", "Artist A", "Album Two"),
+                track(4, "Track Four SameAlbumDiffArtist", "Artist B", "Album One"),
+                track(5, "Track Five Duplicate", "Artist A", "Album Two"),
+                track(6, "Track Six", "Artist C", "Album Three"),
+            )
+
+        val stats = RecapGenerator.demo(library)
+
+        // First 4 slots must be the 4 distinct (album, artist) tracks in exact first-seen order;
+        // 5th slot backfills with the first leftover duplicate in original order.
+        assertEquals(listOf(1L, 3L, 4L, 6L, 2L), stats.tracks.map { it.trackId })
+        assertEquals(
+            listOf(
+                "Track One",
+                "Track Three",
+                "Track Four SameAlbumDiffArtist",
+                "Track Six",
+                "Track Two Duplicate",
+            ),
+            stats.tracks.map { it.name },
+        )
+        // Album One by Artist A combines Track 1 and Track 2 into a single grouped album entry.
+        assertEquals(4, stats.albums.size)
+        assertEquals("Album One", stats.albums.first().name)
+        assertEquals("Artist A", stats.albums.first().detail)
+        // Artists should keep real artists first and pad to at least 5 entries.
+        assertTrue(stats.artists.size >= 5)
+        assertTrue(
+            stats.artists.take(3).map { it.name }.containsAll(listOf("Artist A", "Artist B", "Artist C"))
+        )
+    }
+
+    @Test
+    fun demoHandlesLargeTrackLibraryQuickly() {
+        val largeLibrary =
+            List(10_000) { i ->
+                val artistIdx = i % 200
+                val albumIdx = i % 500
+                dev.lad.data.Track(
+                    id = i.toLong() + 1L,
+                    uri = "content://media/${i + 1}",
+                    title = "Song $i",
+                    artist = "Artist $artistIdx",
+                    album = "Album $albumIdx",
+                    albumId = albumIdx.toLong(),
+                    durationMs = 200_000L,
+                )
+            }
+
+        val startNs = System.nanoTime()
+        val stats = RecapGenerator.demo(largeLibrary)
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), stats.tracks.map { it.trackId })
+        assertEquals(10, stats.artists.size)
+        assertEquals(5, stats.albums.size)
+        assertTrue(
+            "RecapGenerator.demo() took ${elapsedMs}ms for 10,000 tracks (expected < 3000ms)",
+            elapsedMs < 3_000L,
+        )
+    }
 }

@@ -9,28 +9,36 @@ import dev.lad.domain.LyricsMatch
 import dev.lad.domain.OnlineLyrics
 import dev.lad.i18n.AppLanguage
 import dev.lad.i18n.TextResources
-import java.net.HttpURLConnection
-import java.net.URL
+import java.io.IOException
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 class LyricsRepository(
     private val context: Context,
     private val dao: MusicDao,
-    private val fetch: (String) -> LyricsHttpReply = ::fetchLyricsUrl,
+    private val fetch: (suspend (String) -> LyricsHttpReply)? = null,
 ) {
     private val strings
         get() = TextResources(AppLanguage.context(context))
 
-    private val requests = Mutex()
+    private val stateLock = Mutex()
     private val cache = linkedMapOf<String, Pair<Long, String?>>()
     private var lastRequest = 0L
     private var retryAfter = 0L
@@ -98,56 +106,58 @@ class LyricsRepository(
 
     private suspend fun request(path: String): String? =
         withContext(Dispatchers.IO) {
-            requests.withLock {
-                val now = SystemClock.elapsedRealtime()
-                cache[path]
-                    ?.takeIf { now - it.first < 600_000 }
-                    ?.let {
-                        return@withLock it.second
-                    }
-                if (now < retryAfter)
-                    error(
-                        strings.format(
-                            R.string.lrclib_asks_you_to_wait_s,
-                            (retryAfter - now) / 1000 + 1,
+            val waitMs =
+                stateLock.withLock {
+                    val now = SystemClock.elapsedRealtime()
+                    cache[path]
+                        ?.takeIf { now - it.first < 600_000 }
+                        ?.let {
+                            return@withContext it.second
+                        }
+                    if (now < retryAfter) {
+                        error(
+                            strings.format(
+                                R.string.lrclib_asks_you_to_wait_s,
+                                (retryAfter - now) / 1000 + 1,
+                            )
                         )
-                    )
-                delay((300 - (now - lastRequest)).coerceAtLeast(0))
-                currentCoroutineContext().ensureActive()
-                val response =
-                    try {
-                        fetch("https://lrclib.net/api/$path")
-                    } finally {
-                        lastRequest = SystemClock.elapsedRealtime()
                     }
-                currentCoroutineContext().ensureActive()
-                if (response.code == 429) {
-                    retryAfter =
-                        SystemClock.elapsedRealtime() +
-                            response.retrySeconds.coerceAtLeast(1) * 1000L
-                    error(
-                        strings.format(
-                            R.string.lrclib_is_busy_try_again_in,
-                            response.retrySeconds.coerceAtLeast(1),
-                        )
-                    )
+                    val scheduled = maxOf(now, lastRequest + 300L)
+                    lastRequest = scheduled
+                    (scheduled - now).coerceAtLeast(0L)
                 }
-                if (response.code != 200 && response.code != 404)
-                    error(strings.format(R.string.lyrics_service_response, response.code))
-                val body = response.body.takeIf { response.code == 200 }
-                if (cache.size >= 64) cache.remove(cache.keys.first())
-                cache[path] = SystemClock.elapsedRealtime() to body
-                body
+            if (waitMs > 0L) delay(waitMs)
+            currentCoroutineContext().ensureActive()
+            val url = "https://lrclib.net/api/$path"
+            val response = fetch?.invoke(url) ?: fetchLyricsUrl(url)
+            currentCoroutineContext().ensureActive()
+            if (response.code == 429) {
+                val safeRetry = response.retrySeconds.coerceIn(1L, 3600L)
+                stateLock.withLock {
+                    retryAfter = SystemClock.elapsedRealtime() + safeRetry * 1000L
+                }
+                error(strings.format(R.string.lrclib_is_busy_try_again_in, safeRetry))
             }
+            if (response.code != 200 && response.code != 404)
+                error(strings.format(R.string.lyrics_service_response, response.code))
+            val body = response.body.takeIf { response.code == 200 }
+            stateLock.withLock {
+                if (cache.size >= 64 && !cache.containsKey(path)) cache.remove(cache.keys.first())
+                cache[path] = SystemClock.elapsedRealtime() to body
+            }
+            body
         }
 }
 
+private fun JSONObject.optCleanString(key: String): String =
+    if (isNull(key)) "" else optString(key).takeUnless { it == "null" }.orEmpty()
+
 internal fun parseOnline(item: JSONObject): OnlineLyrics {
-    val synced = item.optString("syncedLyrics").takeUnless { it == "null" || it.isBlank() }
+    val synced = item.optCleanString("syncedLyrics").takeIf { it.isNotBlank() }
     return OnlineLyrics(
-        item.optString("trackName"),
-        item.optString("artistName"),
-        item.optString("albumName"),
+        item.optCleanString("trackName"),
+        item.optCleanString("artistName"),
+        item.optCleanString("albumName"),
         item.optDouble("duration", 0.0).toInt(),
         synced.orEmpty(),
         synced != null,
@@ -156,32 +166,53 @@ internal fun parseOnline(item: JSONObject): OnlineLyrics {
 
 data class LyricsHttpReply(val code: Int, val body: String, val retrySeconds: Long = 60)
 
+private val lyricsHttpClient: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
+        .build()
+}
+
 private fun query(vararg pairs: Pair<String, String>) =
     pairs.joinToString("&") { it.first + "=" + URLEncoder.encode(it.second, "UTF-8") }
 
-private fun fetchLyricsUrl(url: String): LyricsHttpReply {
-    val connection = URL(url).openConnection() as HttpURLConnection
-    try {
-        connection.connectTimeout = 12_000
-        connection.readTimeout = 12_000
-        connection.setRequestProperty(
-            "User-Agent",
-            "Lad/${BuildConfig.VERSION_NAME} (personal Android music player)",
-        )
-        val code = connection.responseCode
-        val body =
-            if (code == 200)
-                connection.inputStream.use {
-                    it.readBytesLimited(2_000_000).toString(Charsets.UTF_8)
+private suspend fun fetchLyricsUrl(url: String): LyricsHttpReply {
+    val request =
+        Request.Builder()
+            .url(url)
+            .header("User-Agent", "Lad/${BuildConfig.VERSION_NAME} (personal Android music player)")
+            .build()
+    val call = lyricsHttpClient.newCall(request)
+    return suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(
+            object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
                 }
-            else ""
-        return LyricsHttpReply(
-            code,
-            body,
-            connection.getHeaderField("Retry-After")?.toLongOrNull() ?: 60,
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        response.use { res ->
+                            val code = res.code
+                            val body =
+                                if (code == 200) {
+                                    res.body?.byteStream()?.use {
+                                        it.readBytesLimited(2_000_000).toString(Charsets.UTF_8)
+                                    } ?: ""
+                                } else ""
+                            val retry =
+                                res.header("Retry-After")?.toLongOrNull()?.coerceIn(1L, 3600L)
+                                    ?: 60L
+                            if (cont.isActive) cont.resume(LyricsHttpReply(code, body, retry))
+                        }
+                    } catch (t: Throwable) {
+                        if (cont.isActive) cont.resumeWithException(t)
+                    }
+                }
+            }
         )
-    } finally {
-        connection.disconnect()
     }
 }
 

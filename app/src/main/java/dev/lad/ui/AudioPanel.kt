@@ -26,7 +26,11 @@ fun AudioPanel(settings: Settings, playback: PlaybackState, vm: LadViewModel, on
     val strings = rememberText()
     val device = playback.deviceKey
     var profile by
-        remember(device) { mutableStateOf(SoundProfiles.read(settings.audioProfiles, device)) }
+        remember(device) {
+            mutableStateOf(
+                playback.soundProfile ?: SoundProfiles.read(settings.audioProfiles, device)
+            )
+        }
     fun save(p: dev.lad.domain.SoundProfile) {
         profile = p
         vm.playback.soundProfile(device, p)
@@ -154,8 +158,14 @@ fun AudioPanel(settings: Settings, playback: PlaybackState, vm: LadViewModel, on
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
-                                    if (profile.balance == 0f) strings[R.string.centred]
-                                    else strings.format(R.string.decimal_two, profile.balance),
+                                    when {
+                                        kotlin.math.abs(profile.balance) < 0.03f ->
+                                            strings[R.string.centred]
+                                        profile.balance < 0f ->
+                                            "${strings[R.string.audio_panel_left]} ${strings.format(R.string.decimal_two, kotlin.math.abs(profile.balance))}"
+                                        else ->
+                                            "${strings[R.string.audio_panel_right]} ${strings.format(R.string.decimal_two, profile.balance)}"
+                                    },
                                     style =
                                         MaterialTheme.typography.labelLarge.copy(
                                             fontFeatureSettings = "tnum"
@@ -165,7 +175,10 @@ fun AudioPanel(settings: Settings, playback: PlaybackState, vm: LadViewModel, on
                             }
                             Slider(
                                 profile.balance,
-                                { save(profile.copy(balance = it)) },
+                                { raw ->
+                                    val snapped = if (kotlin.math.abs(raw) < 0.06f) 0f else raw
+                                    save(profile.copy(balance = snapped))
+                                },
                                 valueRange = -1f..1f,
                             )
                             Row(

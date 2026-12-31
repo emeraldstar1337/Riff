@@ -40,6 +40,12 @@ internal fun SeekStyleChoices(current: String, onSelect: (String) -> Unit) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 pair.forEach { (value, label) ->
                     val selected = current == value
+                    val corner by
+                        androidx.compose.animation.core.animateDpAsState(
+                            if (selected) 20.dp else 28.dp,
+                            LadMotion.fastSpatial(LocalLadSettings.current.animations),
+                            label = "seek choice corner",
+                        )
                     Surface(
                         onClick = { onSelect(value) },
                         modifier =
@@ -47,7 +53,7 @@ internal fun SeekStyleChoices(current: String, onSelect: (String) -> Unit) {
                                 this.selected = selected
                                 role = Role.RadioButton
                             },
-                        shape = RoundedCornerShape(if (selected) 20.dp else 28.dp),
+                        shape = RoundedCornerShape(corner),
                         color =
                             if (selected) MaterialTheme.colorScheme.primaryContainer
                             else MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -59,12 +65,18 @@ internal fun SeekStyleChoices(current: String, onSelect: (String) -> Unit) {
                             Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(18.dp),
                         ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                            ) {
                                 Text(
                                     strings[label],
                                     Modifier.weight(1f),
                                     fontWeight = FontWeight.Bold,
                                     style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow =
+                                        androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 )
                                 if (selected) Icon(Icons.Default.Check, null, Modifier.size(18.dp))
                             }

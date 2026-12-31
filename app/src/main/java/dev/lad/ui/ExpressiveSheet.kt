@@ -24,12 +24,16 @@ internal fun ExpressiveSheet(onClose: () -> Unit, content: @Composable () -> Uni
     val density = androidx.compose.ui.platform.LocalDensity.current
     val animations = LocalLadSettings.current.animations
     val reveal = remember { Animatable(if (animations) 0f else 1f) }
-    val drag = remember { Animatable(0f) }
+    val dragOffset = remember { mutableFloatStateOf(0f) }
+    val settleAnim = remember { Animatable(0f) }
+    var dragging by remember { mutableStateOf(false) }
+    var settleJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var closing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     fun close() {
         if (closing) return
         closing = true
+        settleJob?.cancel()
         scope.launch {
             reveal.animateTo(0f, LadMotion.fastEffects(animations))
             onClose()
@@ -44,19 +48,28 @@ internal fun ExpressiveSheet(onClose: () -> Unit, content: @Composable () -> Uni
             DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         val view = androidx.compose.ui.platform.LocalView.current
-        SideEffect {
+        LaunchedEffect(view) {
             (view.parent as? androidx.compose.ui.window.DialogWindowProvider)
                 ?.window
                 ?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         }
+        val scrimColor = MaterialTheme.colorScheme.scrim
         Box(Modifier.fillMaxSize()) {
             Box(
                 Modifier.matchParentSize()
-                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = .36f))
+                    .graphicsLayer {
+                        val currentDrag = if (dragging) dragOffset.floatValue else settleAnim.value
+                        val dragFade =
+                            if (size.height > 0f) (1f - currentDrag / (size.height * 0.65f)).coerceIn(0f, 1f)
+                            else 1f
+                        alpha = (reveal.value.coerceIn(0f, 1f) * dragFade).coerceIn(0f, 1f)
+                    }
+                    .background(scrimColor.copy(alpha = .36f))
                     .clickable(onClick = ::close)
             )
+            // safeDrawing already includes IME + system bars + cutout (avoid doubling with imePadding).
             BoxWithConstraints(
-                Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding(),
+                Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
                 contentAlignment = Alignment.BottomCenter,
             ) {
                 Surface(
@@ -64,7 +77,8 @@ internal fun ExpressiveSheet(onClose: () -> Unit, content: @Composable () -> Uni
                         .fillMaxWidth()
                         .heightIn(max = maxHeight * .94f)
                         .graphicsLayer {
-                            translationY = (1f - reveal.value) * size.height + drag.value
+                            val currentDrag = if (dragging) dragOffset.floatValue else settleAnim.value
+                            translationY = (1f - reveal.value) * size.height + currentDrag
                             alpha = reveal.value.coerceIn(0f, 1f)
                         },
                     shape =
@@ -82,23 +96,39 @@ internal fun ExpressiveSheet(onClose: () -> Unit, content: @Composable () -> Uni
                                 .height(32.dp)
                                 .draggable(
                                     rememberDraggableState { amount ->
-                                        scope.launch {
-                                            drag.snapTo((drag.value + amount).coerceAtLeast(0f))
-                                        }
+                                        dragging = true
+                                        dragOffset.floatValue =
+                                            (dragOffset.floatValue + amount).coerceAtLeast(0f)
                                     },
                                     Orientation.Vertical,
+                                    onDragStarted = {
+                                        val wasSettling = !dragging
+                                        settleJob?.cancel()
+                                        settleJob = null
+                                        if (wasSettling) dragOffset.floatValue = settleAnim.value
+                                        dragging = true
+                                    },
                                     onDragStopped = { velocity ->
-                                        if (
-                                            drag.value > with(density) { 80.dp.toPx() } ||
-                                                velocity > 1400
-                                        )
-                                            close()
-                                        else
+                                        val dismissedOffset = dragOffset.floatValue
+                                        val distThreshold = with(density) { 80.dp.toPx() }
+                                        val velThreshold = with(density) { 520.dp.toPx() }
+                                        val shouldClose =
+                                            velocity >= 0f &&
+                                                (dismissedOffset > distThreshold || velocity > velThreshold)
+                                        settleJob?.cancel()
+                                        settleJob =
                                             scope.launch {
-                                                drag.animateTo(
-                                                    0f,
-                                                    LadMotion.defaultSpatial(animations),
-                                                )
+                                                settleAnim.snapTo(dismissedOffset)
+                                                dragging = false
+                                                if (shouldClose) {
+                                                    close()
+                                                } else {
+                                                    settleAnim.animateTo(
+                                                        0f,
+                                                        LadMotion.defaultSpatial(animations),
+                                                        initialVelocity = velocity,
+                                                    )
+                                                }
                                             }
                                     },
                                 ),
