@@ -79,11 +79,11 @@ Riff воспроизводит локальную медиатеку на Andro
 | --- | --- |
 | Медиатека и поиск | Треки, альбомы, исполнители, плейлисты и избранное. Умная группировка артистов распознаёт регистр и фиты (`feat.`, `ft.`, `&`), а быстрый поиск фильтрует результаты по категориям. |
 | Плеер | Динамическая палитра по обложке, волнистый и прямой прогресс-бар в четырёх вариантах, живой морфинг кнопки воспроизведения и паузы, редактируемая очередь, повтор и кроссфейд. |
-| Тексты песен | Синхронизированные тексты с подсветкой текущей строки, поиском через LRCLIB и отдельной настройкой размера, выравнивания и яркости. |
+| Тексты песен | Синхронизированные тексты с пословной или построчной подсветкой, поиском через LRCLIB и отдельной настройкой размера, выравнивания и яркости. |
 | Оформление | Светлая и тёмная темы, системные цвета Monet, пользовательские палитры, формы обложек, выбор стиля навигации (нижняя панель или плавающий док), порядок вкладок и адаптивный `NavigationRail` на широких экранах. |
 | Звук | 5-полосный эквалайзер, баланс каналов и громкость с отдельными профилями под каждое подключённое устройство. |
 | USB bit-perfect | Прямой вывод на совместимые USB-ЦАПы без пересэмплирования на Android 14+ с отображением активного формата (экспериментальный режим). |
-| Статистика и Recap | История прослушиваний, топ треков и артистов, а также сезонные и годовые итоги. |
+| Статистика и Recap | История прослушиваний, топ треков и артистов, а также текущие, сезонные и годовые итоги. |
 | Языки | Русский и английский, переключаются прямо в настройках. |
 
 ### Конфиденциальность и расход батареи
@@ -114,11 +114,11 @@ Riff plays your local music collection on Android without accounts, ads, or clou
 | --- | --- |
 | Library and search | Browse tracks, albums, artists, playlists, and favourites. Smart artist grouping handles case differences and collaboration credits (`feat.`, `ft.`, `&`), while search filters results by category. |
 | Playback | Cover-tinted player themes, four seek bar styles (straight or wavy, circular or vertical handle), play/pause shape morphing, an editable queue, shuffle, repeat, and crossfade. |
-| Synced lyrics | Time-synced active lines with LRCLIB lookup and per-screen controls for font size, alignment, spacing, and contrast. |
+| Synced lyrics | Word-by-word or line-by-line synced lyrics with LRCLIB lookup and per-screen controls for font size, alignment, spacing, and contrast. |
 | Appearance | Light and dark themes, dynamic Monet colours, custom palettes, artwork shapes, switchable navigation bar or floating dock, custom tab order, and an adaptive `NavigationRail` on screens 600 dp and wider. |
 | Sound | Five-band equalizer, channel balance, and volume profiles saved separately for each audio output device. |
 | USB bit-perfect | Direct output to compatible USB DACs without resampling on Android 14 and later, showing active stream parameters (experimental beta). |
-| Listening history | Local playback statistics, top tracks and artists, plus seasonal and yearly recaps. |
+| Listening history | Local playback statistics, top tracks and artists, plus live, seasonal, and yearly recaps. |
 | Languages | English and Russian, selectable inside Settings. |
 
 ### Privacy and battery
